@@ -352,65 +352,65 @@ make check        # lint + type-check + tests
 
 ```
 mf_service/
-├── pyproject.toml                    # repository root
+├── pyproject.toml                   # repository root
 ├── README.md
 ├── LICENSE
 ├── Makefile
-├── Procfile                          # Cloud Run web process
+├── Procfile                         # Cloud Run web process
 ├── .env.example
 ├── src/
-│   └── mf_service/                   # the importable package
-│       ├── __init__.py               # exposes `app`, `create_app`, `__version__`
-│       ├── __main__.py               # console entry point (uvicorn)
-│       ├── app.py                    # the FastAPI application factory
-│       ├── py.typed                  # PEP 561 typing marker
-│       ├── core/                     # cross-cutting infrastructure
-│       │   ├── __init__.py           # re-exports `__version__` (single source)
-│       │   ├── identity.py           # service name/description/version from metadata
-│       │   ├── config.py             # Settings (pydantic-settings)
-│       │   ├── engine.py             # mf_engine seam: version + GNPS processor (lazy)
-│       │   └── deps.py               # Depends seams (X-User-Id, repo, storage, processor)
-│       ├── domain/                   # storage-agnostic entities (no framework deps)
+│   └── mf_service/                  # the importable package
+│       ├── __init__.py              # exposes `app`, `create_app`, `__version__`
+│       ├── __main__.py              # console entry point (uvicorn)
+│       ├── app.py                   # the FastAPI application factory
+│       ├── py.typed                 # PEP 561 typing marker
+│       ├── core/                    # cross-cutting infrastructure
+│       │   ├── __init__.py          # re-exports `__version__` (single source)
+│       │   ├── identity.py          # service name/description/version from metadata
+│       │   ├── config.py            # Settings (pydantic-settings)
+│       │   ├── engine.py            # mf_engine seam: version + GNPS processor (lazy)
+│       │   └── deps.py              # Depends seams (X-User-Id, repo, storage, processor)
+│       ├── domain/                  # storage-agnostic entities (no framework deps)
 │       │   ├── __init__.py
-│       │   └── batch.py              # Batch entity + BatchStatus + REQUIRED_BATCH_FILES
-│       ├── repository/               # persistence contracts + implementations
+│       │   └── batch.py             # Batch entity + BatchStatus + REQUIRED_BATCH_FILES
+│       ├── repository/              # persistence contracts + implementations
 │       │   ├── __init__.py
-│       │   ├── batch.py              # BatchRepository Protocol + InMemory impl + errors
-│       │   └── firestore.py          # Firestore-backed BatchRepository (the default)
-│       ├── storage/                  # object-store contracts + implementations
+│       │   ├── batch.py             # BatchRepository Protocol + InMemory impl + errors
+│       │   └── firestore.py         # Firestore-backed BatchRepository (the default)
+│       ├── storage/                 # object-store contracts + implementations
 │       │   ├── __init__.py
-│       │   ├── batch.py              # BatchStorage Protocol + InMemory impl + StoredFile + errors
-│       │   └── gcs.py                # Cloud Storage-backed BatchStorage (the default)
-│       ├── processing/               # the batch processing pipeline (engine work)
+│       │   ├── batch.py             # BatchStorage Protocol + InMemory impl + StoredFile + errors
+│       │   └── gcs.py               # Cloud Storage-backed BatchStorage (the default)
+│       ├── processing/              # the batch processing pipeline (engine work)
 │       │   ├── __init__.py
-│       │   └── pipeline.py           # PipelineTask + GNPSAnnotationTask + run_pipeline
-│       ├── schemas/                  # request/response models (API contracts)
+│       │   └── pipeline.py          # PipelineTask + GNPSAnnotationTask + run_pipeline
+│       ├── schemas/                 # request/response models (API contracts)
 │       │   ├── __init__.py
-│       │   ├── version.py            # VersionResponse
-│       │   ├── batch.py              # Batch rename request + batch/file responses
-│       │   └── process.py            # ProcessRequest (optional batch_id)
+│       │   ├── version.py           # VersionResponse
+│       │   ├── batch.py             # Batch rename request + batch/file responses
+│       │   └── process.py           # ProcessRequest (optional batch_id)
 │       └── api/
-│           ├── __init__.py           # the API package (grouped by version)
+│           ├── __init__.py          # the API package (grouped by version)
 │           └── v1/
-│               ├── __init__.py       # aggregates the v1 routes into one router
-│               ├── version.py        # GET /version
-│               ├── batches.py        # /batches CRUD + upload/background + files + error handlers
-│               └── process.py        # POST /process (+ background pipeline) + /process/timeouts
+│               ├── __init__.py      # aggregates the v1 routes into one router
+│               ├── version.py       # GET /version
+│               ├── batches.py       # /batches CRUD + upload/background + files + error handlers
+│               └── process.py       # POST /process (+ background pipeline) + /process/timeouts
 └── tests/
-    ├── conftest.py                   # shared fixtures (TestClient, engine stub, batch repo/storage)
-    ├── test_package.py               # package surface + app factory
-    ├── test_main.py                  # console entry point (uvicorn wiring)
-    ├── test_config.py                # Settings + env overrides + cache
-    ├── test_engine.py                # mf_engine version seam
-    ├── test_version.py               # /version endpoint
-    ├── test_deps.py                  # Depends seams (user id, repo/storage providers)
-    ├── test_domain.py                # Batch entity (defaults, status, updated)
-    ├── test_repository.py            # in-memory BatchRepository + claims
-    ├── test_firestore_repository.py  # Firestore repo (fake client)
-    ├── test_storage.py               # in-memory + GCS BatchStorage (fake client)
-    ├── test_processing.py            # processing pipeline (fake engine)
-    ├── test_batches.py               # /batches CRUD + upload + files + scoping + error mapping
-    └── test_process.py               # POST /process + /process/timeouts
+    ├── conftest.py                  # shared fixtures (TestClient, engine stub, batch repo/storage)
+    ├── test_package.py              # package surface + app factory
+    ├── test_main.py                 # console entry point (uvicorn wiring)
+    ├── test_config.py               # Settings + env overrides + cache
+    ├── test_engine.py               # mf_engine version seam
+    ├── test_version.py              # /version endpoint
+    ├── test_deps.py                 # Depends seams (user id, repo/storage providers)
+    ├── test_domain.py               # Batch entity (defaults, status, updated)
+    ├── test_repository.py           # in-memory BatchRepository + claims
+    ├── test_firestore_repository.py # Firestore repo (fake client)
+    ├── test_storage.py              # in-memory + GCS BatchStorage (fake client)
+    ├── test_processing.py           # processing pipeline (fake engine)
+    ├── test_batches.py              # /batches CRUD + upload + files + scoping + error mapping
+    └── test_process.py              # POST /process + /process/timeouts
 ```
 
 This uses the **src layout** so tests always run against the installed package,
@@ -445,10 +445,10 @@ the event loop.
 
 ## Related repositories
 
-| Repository                                            | Role                                                     |
-| ----------------------------------------------------- | -------------------------------------------------------- |
-| [mf_app](https://github.com/tarcis-io/mf_app)         | Browser frontend (Next.js) that talks to this service.   |
-| [mf_engine](https://github.com/tarcis-io/mf_engine)   | Core processing engine, used internally by `mf_service`. |
+| Repository                                          | Role                                                     |
+| --------------------------------------------------- | -------------------------------------------------------- |
+| [mf_app](https://github.com/tarcis-io/mf_app)       | Browser frontend (Next.js) that talks to this service.   |
+| [mf_engine](https://github.com/tarcis-io/mf_engine) | Core processing engine, used internally by `mf_service`. |
 
 `mf_app` reaches `mf_service` server-side over HTTP; its **About** page reads
 `GET /version` to display the running `mf_service` and `mf_engine` versions.
