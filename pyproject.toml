@@ -35,7 +35,7 @@ dependencies = [
     "python-multipart>=0.0.34",
     "google-cloud-firestore>=2.34.1",
     "google-cloud-storage>=3.17.2",
-    "mf_engine @ git+https://github.com/tarcis-io/mf_engine.git@544231915d1fa52f2ae37cfb2b83b19bc0f909c8",
+    "mf_engine @ git+https://github.com/tarcis-io/mf_engine.git@369db953243de1d746b868f961a947df965f0d38",
 ]
 
 [project.optional-dependencies]
