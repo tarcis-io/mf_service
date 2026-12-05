@@ -457,12 +457,31 @@ def test_archive_returns_zip_of_all_files(batch_client: TestClient) -> None:
     )
     assert resp.status_code == 200
     assert resp.headers["content-type"] == "application/zip"
-    assert ".zip" in resp.headers["content-disposition"]
+    # The download is named after the batch, not its id.
+    disp = resp.headers["content-disposition"]
+    assert 'filename="b1.zip"' in disp
+    assert created["id"] not in disp
     # The body is a valid zip containing exactly the required files, each with
     # the bytes _files() uploaded.
     archive = zipfile.ZipFile(io.BytesIO(resp.content))
     assert set(archive.namelist()) == set(REQUIRED_BATCH_FILES)
     assert archive.read("mzmine_metadata.csv") == b"col\nmzmine_metadata.csv"
+
+
+def test_archive_filename_uses_batch_name_with_spaces(
+    batch_client: TestClient,
+) -> None:
+    # A realistic name with spaces is carried through: the legacy filename keeps
+    # it (quotes/control chars are stripped by _content_disposition, spaces are
+    # fine) and filename* percent-encodes it.
+    created = _create(batch_client, "Spring run 2026")
+    resp = batch_client.get(
+        f"/batches/{created['id']}/files/archive", headers=auth()
+    )
+    assert resp.status_code == 200
+    disp = resp.headers["content-disposition"]
+    assert 'filename="Spring run 2026.zip"' in disp
+    assert "filename*=UTF-8''Spring%20run%202026.zip" in disp
 
 
 def test_archive_of_batch_with_no_files_is_empty_zip(

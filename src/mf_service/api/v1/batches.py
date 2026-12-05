@@ -301,15 +301,18 @@ def download_batch_archive(
     """Download all of one of the caller's batch files as a single zip.
 
     Zips whatever is stored under ``<batch_id>/`` (each entry named by its bare
-    filename; see the module docstring for the ownership check). A batch whose
-    upload has not finished, or failed, yields fewer entries — an empty batch
-    yields a valid empty zip.
+    filename; see the module docstring for the ownership check). The download is
+    named after the batch (``<name>.zip``). A batch whose upload has not
+    finished, or failed, yields fewer entries — an empty batch yields a valid
+    empty zip.
 
     The archive is built in memory, so the whole set of files (each capped at the
     per-file upload limit) is held at once; fine at the current handful of files,
     but the spot to revisit (streamed zip, or signed URLs) if the set grows large.
     """
-    repo.get(user_id, batch_id)  # ownership/existence check (raises -> 404)
+    # Also the ownership/existence check (raises -> 404); the batch's name is
+    # used for the download filename below.
+    batch = repo.get(user_id, batch_id)
 
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
@@ -320,7 +323,9 @@ def download_batch_archive(
     return Response(
         content=buffer.getvalue(),
         media_type="application/zip",
-        headers={"Content-Disposition": _content_disposition(f"{batch_id}.zip")},
+        headers={
+            "Content-Disposition": _content_disposition(f"{batch.name}.zip")
+        },
     )
 
 

@@ -197,9 +197,11 @@ curl -OJ http://localhost:8000/batches/3f2504e0-.../files/mzmine_annotations.csv
 ```
 
 `GET /batches/{id}/files/archive` returns all of the batch's stored files as a
-single `application/zip` (each entry named by its filename). It zips whatever is
-present, so a partially-uploaded batch yields fewer entries and a batch with no
-files yields a valid empty zip. The archive is built in memory.
+single `application/zip` (each entry named by its filename), with a
+`Content-Disposition: attachment` header naming the download after the batch
+(`<name>.zip`). It zips whatever is present, so a partially-uploaded batch yields
+fewer entries and a batch with no files yields a valid empty zip. The archive is
+built in memory.
 
 ```bash
 curl -OJ http://localhost:8000/batches/3f2504e0-.../files/archive \
