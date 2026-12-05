@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+from importlib.metadata import PackageNotFoundError
+
+import pytest
 from fastapi import FastAPI
 
 import mf_service
 from mf_service import app, create_app
+from mf_service.core import identity
 from mf_service.core.identity import (
     DISTRIBUTION,
     VERSION_FALLBACK,
@@ -42,10 +46,15 @@ def test_app_metadata_comes_from_identity() -> None:
     assert built.version == version
 
 
-def test_identity_falls_back_for_uninstalled_tree() -> None:
-    # distribution_identity never raises; version is a non-empty string and the
-    # fallback constants are coherent.
-    name, _description, version = distribution_identity()
-    assert name == DISTRIBUTION
-    assert version
+def test_identity_falls_back_for_uninstalled_tree(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # When the distribution isn't installed, importlib.metadata raises
+    # PackageNotFoundError; distribution_identity must swallow it and return the
+    # fallback tuple rather than blow up at import. Force that path.
+    def raise_not_found(_name: str) -> object:
+        raise PackageNotFoundError
+
+    monkeypatch.setattr(identity, "metadata", raise_not_found)
+    assert distribution_identity() == (DISTRIBUTION, "", VERSION_FALLBACK)
     assert VERSION_FALLBACK == "0.0.0"

@@ -160,7 +160,11 @@ class _FakeStorageClient:
     def bucket(self, name: str) -> _Bucket:
         return _Bucket(self, name)
 
-    def list_blobs(self, bucket: str, prefix: str = "") -> list[_Blob]:
+    def list_blobs(self, bucket: _Bucket, prefix: str = "") -> list[_Blob]:
+        # The real client accepts a bucket name or a Bucket; the repo passes a
+        # Bucket in both call sites, so pin that here — a regression to a bare
+        # name string would trip this assert.
+        assert isinstance(bucket, _Bucket), "list_blobs expects a Bucket object"
         return [
             _Blob(self, path)
             for path in list(self._store)

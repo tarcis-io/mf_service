@@ -26,13 +26,10 @@ def engine_version() -> str:
 
 @lru_cache
 def get_gnps_processor() -> GNPSProcessor:  # pragma: no cover - builds real engine
-    """Return the process-wide ``GNPSProcessor`` (built once, lazily).
+    """Return the process-wide ``GNPSProcessor``, built once (it is stateless).
 
-    Cached because the processor is stateless and safe to reuse, and imported
-    lazily so starting the app never pulls in the engine's processing
-    dependencies until the first ``/process`` run. Tests bypass it with
-    ``app.dependency_overrides[get_gnps_processor]``, so its body is not
-    exercised in-suite (mirroring the GCP client builders in ``deps``).
+    Tests override this via ``app.dependency_overrides``, so its body (the real
+    engine build) isn't exercised in-suite — hence the ``no cover`` pragma.
     """
     from mf_engine.processors.gnps import GNPSProcessor
 

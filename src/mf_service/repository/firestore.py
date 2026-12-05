@@ -9,7 +9,7 @@ this module never requires the library.
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 from mf_service.domain import Batch, BatchStatus
@@ -47,8 +47,8 @@ def _to_document(batch: Batch) -> dict[str, Any]:
 def _as_utc(value: datetime) -> datetime:
     """Normalise a Firestore timestamp to timezone-aware UTC."""
     if value.tzinfo is None:  # defensive: treat a naive value as UTC
-        value = value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc)
+        value = value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
 
 
 def _from_document(data: dict[str, Any] | None) -> Batch:
@@ -257,40 +257,64 @@ class FirestoreBatchRepository:
     def fail_timed_out(
         self, older_than: datetime, *, error_message: str
     ) -> list[Batch]:
-        # One query per in-progress status (status == s AND updated < cutoff),
-        # each needing a composite index on (status, updated); Firestore's
-        # first-run error links straight to creating it. A batch holds one
-        # status, so the per-status results never overlap.
+        # Done in two phases so the sweep can't overflow a single transaction.
+        # A Firestore transaction caps the work it may commit (historically ~500
+        # writes; also a total-size limit), and this sweep is the one operation
+        # that can match a large backlog at once — e.g. after an outage left many
+        # jobs wedged. So phase 1 *reads* the candidates with one plain (non-
+        # transactional) query per in-progress status, and phase 2 flips each in
+        # its own small transaction via `_fail_one`. The sweep needs no global
+        # atomicity — only each individual flip must be atomic — so nothing is
+        # lost by not doing it all in one commit.
+        #
+        # One query per status (status == s AND updated < cutoff), each needing a
+        # composite index on (status, updated); Firestore's first-run error links
+        # straight to creating it. A batch holds one status, so the per-status
+        # candidate lists never overlap.
         from google.cloud.firestore import FieldFilter
 
-        queries = [
-            self._batches.where(
-                filter=FieldFilter("status", "==", status.value)
-            ).where(filter=FieldFilter("updated", "<", older_than))
+        candidate_ids = [
+            doc.id
             for status in IN_PROGRESS_STATUSES
+            for doc in self._batches.where(
+                filter=FieldFilter("status", "==", status.value)
+            )
+            .where(filter=FieldFilter("updated", "<", older_than))
+            .stream()
         ]
 
-        @self._transactional
-        def _sweep(txn: Transaction) -> list[Batch]:
-            # Read all matches inside the transaction (reads before writes), then
-            # flip each — so the sweep's reads and writes commit together.
-            docs = [
-                doc for query in queries for doc in query.stream(transaction=txn)
-            ]
-            timed_out: list[Batch] = []
-            for doc in docs:
-                current = _from_document(doc.to_dict())
-                current.set_status(
-                    BatchStatus.ERROR, error_message=error_message
-                )
-                txn.update(
-                    self._batches.document(current.id),
-                    _status_fields(current),
-                )
-                timed_out.append(current)
-            return timed_out
+        timed_out: list[Batch] = []
+        for batch_id in candidate_ids:
+            flipped = self._fail_one(batch_id, error_message=error_message)
+            if flipped is not None:
+                timed_out.append(flipped)
+        return timed_out
 
-        return _sweep(self._client.transaction())
+    def _fail_one(self, batch_id: str, *, error_message: str) -> Batch | None:
+        """Transactionally move one still-stuck batch to ``error``.
+
+        Re-reads the batch inside the transaction and only flips it if it is
+        still in an in-progress status, returning the updated batch. Returns
+        ``None`` if the batch vanished, or already left the in-progress state,
+        between the sweep's candidate query and this flip — so a job that
+        finished in that window is never clobbered, and two overlapping sweeps
+        never double-report the same batch.
+        """
+        batch_ref = self._batches.document(batch_id)
+
+        @self._transactional
+        def _fail(txn: Transaction) -> Batch | None:
+            snapshot = batch_ref.get(transaction=txn)
+            if not snapshot.exists:
+                return None  # deleted since the candidate query
+            current = _from_document(snapshot.to_dict())
+            if current.status not in IN_PROGRESS_STATUSES:
+                return None  # no longer stuck (finished, or already timed out)
+            current.set_status(BatchStatus.ERROR, error_message=error_message)
+            txn.update(batch_ref, _status_fields(current))
+            return current
+
+        return _fail(self._client.transaction())
 
     def delete(self, user_id: str, batch_id: str) -> None:
         batch_ref = self._batches.document(batch_id)

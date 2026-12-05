@@ -12,7 +12,7 @@ to the batch's storage folder.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, status
@@ -165,7 +165,7 @@ def timeout_stuck_batches(
         if older_than_seconds is not None
         else settings.processing_timeout_seconds
     )
-    cutoff = datetime.now(timezone.utc) - timedelta(seconds=seconds)
+    cutoff = datetime.now(UTC) - timedelta(seconds=seconds)
     timed_out = repo.fail_timed_out(
         cutoff,
         error_message=(

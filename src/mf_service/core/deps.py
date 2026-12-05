@@ -53,11 +53,10 @@ def _build_firestore_client(
 ) -> FirestoreClient:  # pragma: no cover - constructs a live client (needs GCP)
     """Build (once per project+database) the Firestore client.
 
-    Lazily imported so importing this module never requires the Firestore
-    library. ``project`` left ``None`` lets the client auto-detect it from
-    Application Default Credentials; ``database`` selects the database
-    (``"(default)"`` for the unnamed one). A separate seam so tests can patch
-    it and exercise the provider without a live connection.
+    Its own function so it is both lazily imported (importing this module never
+    pulls in the Firestore library) and a patch point tests swap to exercise
+    :func:`get_batch_repository` without a live connection. ``project`` left
+    ``None`` auto-detects from Application Default Credentials.
     """
     from google.cloud import firestore
 
@@ -93,10 +92,9 @@ def _build_storage_client(
 ) -> StorageClient:  # pragma: no cover - constructs a live client (needs GCP)
     """Build (once per project) the Cloud Storage client.
 
-    Lazily imported so importing this module never requires the Storage library.
-    ``project`` left ``None`` lets the client auto-detect it from Application
-    Default Credentials (the same GCP project as Firestore). A separate seam so
-    tests can patch it and exercise the provider without a live connection.
+    As with :func:`_build_firestore_client`: its own function to stay lazily
+    imported and patchable by tests. ``project`` left ``None`` auto-detects from
+    Application Default Credentials (the same GCP project as Firestore).
     """
     from google.cloud import storage
 

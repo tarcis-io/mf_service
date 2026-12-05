@@ -2,7 +2,9 @@
 
 Every route is scoped to the calling user (the ``X-User-Id`` header, via
 :data:`~mf_service.core.deps.UserIdDep`): a user only ever sees or affects their
-own batches, and another user's batch id reads as *not found*.
+own batches, and another user's batch id reads as *not found*. The file routes
+resolve the batch by ``(user_id, batch_id)`` before touching storage, so a
+missing or other-user batch is a ``404`` and never reaches the object store.
 
 Creating a batch is a multipart upload of its required files (see
 :data:`~mf_service.domain.REQUIRED_BATCH_FILES`): the route validates and reads
@@ -76,8 +78,15 @@ def _clean_name(name: str) -> str:
 
 
 def _read_within_limit(file: UploadFile, max_bytes: int) -> bytes:
-    """Read an upload fully, rejecting one larger than ``max_bytes`` with 413."""
-    data = file.file.read()
+    """Read an upload, rejecting one larger than ``max_bytes`` with 413.
+
+    Reads at most ``max_bytes + 1`` bytes rather than the whole part up front:
+    the one extra byte is enough to tell "over the limit" from "exactly at it",
+    while capping how much an oversize upload can force into the buffer before it
+    is rejected (reading unbounded then measuring would defeat the limit's point
+    on a memory-constrained instance). A part of exactly ``max_bytes`` is allowed.
+    """
+    data = file.file.read(max_bytes + 1)
     if len(data) > max_bytes:
         raise HTTPException(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
@@ -120,6 +129,10 @@ def _content_disposition(filename: str) -> str:
     character could corrupt the header. Per RFC 6266 we emit a plain ``filename``
     (ASCII, quotes/backslashes/control chars stripped) as a legacy fallback plus
     an RFC 5987 ``filename*`` carrying the full UTF-8 name percent-encoded.
+
+    A fully non-ASCII name (e.g. all-CJK) strips to the empty string, which would
+    emit ``filename=""``; fall back to ``"download"`` so the legacy header always
+    names something. Modern clients prefer ``filename*`` and keep the real name.
     """
     ascii_fallback = (
         "".join(ch for ch in filename if ch.isprintable() and ch not in '"\\')
@@ -127,7 +140,10 @@ def _content_disposition(filename: str) -> str:
         .decode("ascii")
     )
     encoded = quote(filename, safe="")
-    return f'attachment; filename="{ascii_fallback}"; filename*=UTF-8\'\'{encoded}'
+    return (
+        f'attachment; filename="{ascii_fallback or "download"}"; '
+        f"filename*=UTF-8''{encoded}"
+    )
 
 
 @router.post(
@@ -248,10 +264,9 @@ def list_batch_files(
 ) -> list[BatchFileResponse]:
     """List the files stored for one of the caller's batches.
 
-    Resolves the batch by ``(user_id, batch_id)`` first — a missing batch, or one
-    owned by another user, is a ``404`` — then lists the objects actually in
-    storage under ``<batch_id>/``. A batch whose upload has not finished (or
-    failed) may list fewer than the full set.
+    Lists the objects under ``<batch_id>/`` (see the module docstring for the
+    ownership check). A batch whose upload has not finished, or failed, may list
+    fewer than the full set.
     """
     repo.get(user_id, batch_id)  # ownership/existence check (raises -> 404)
     return [
@@ -261,6 +276,10 @@ def list_batch_files(
 
 # Declared before ``/files/{filename}`` so the literal ``/files/archive`` path
 # wins over the catch-all filename parameter (routes match in declaration order).
+# Consequence: a stored object named exactly ``archive`` (no extension) can never
+# be fetched via the single-file route — this path always resolves to the zip. No
+# current file hits it (every REQUIRED_BATCH_FILES name and the ``annotations.csv``
+# output has an extension); revisit if a future output could be named ``archive``.
 @router.get(
     "/{batch_id}/files/archive",
     response_class=Response,
@@ -281,11 +300,10 @@ def download_batch_archive(
 ) -> Response:
     """Download all of one of the caller's batch files as a single zip.
 
-    Resolves the batch by ``(user_id, batch_id)`` first — a missing batch, or one
-    owned by another user, is a ``404`` — then zips whatever is stored under
-    ``<batch_id>/`` (each entry named by its bare filename). A batch whose upload
-    has not finished, or failed, yields fewer entries — an empty batch yields a
-    valid empty zip.
+    Zips whatever is stored under ``<batch_id>/`` (each entry named by its bare
+    filename; see the module docstring for the ownership check). A batch whose
+    upload has not finished, or failed, yields fewer entries — an empty batch
+    yields a valid empty zip.
 
     The archive is built in memory, so the whole set of files (each capped at the
     per-file upload limit) is held at once; fine at the current handful of files,
@@ -327,9 +345,8 @@ def download_batch_file(
 ) -> Response:
     """Download one file from one of the caller's batches.
 
-    Resolves the batch by ``(user_id, batch_id)`` first — a missing batch, or one
-    owned by another user, is a ``404`` — then returns the object at
-    ``<batch_id>/<filename>``. A missing file is also a ``404``. ``filename`` is a
+    Returns the object at ``<batch_id>/<filename>`` (see the module docstring for
+    the ownership check); a missing file is also a ``404``. ``filename`` is a
     single path segment (it cannot contain ``/``), so it cannot escape the
     batch's folder.
     """

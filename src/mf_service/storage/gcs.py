@@ -47,9 +47,12 @@ class GCSBatchStorage:
 
     def list_files(self, batch_id: str) -> list[StoredFile]:
         # List the batch's folder and strip the prefix so callers see bare
-        # filenames, not <batch id>/<filename>.
+        # filenames, not <batch id>/<filename>. Pass the Bucket object (as
+        # delete_batch does) rather than the name, so list_blobs is called the
+        # same way in both places.
         prefix = _batch_prefix(batch_id)
-        blobs = self._client.list_blobs(self._bucket_name, prefix=prefix)
+        bucket = self._client.bucket(self._bucket_name)
+        blobs = self._client.list_blobs(bucket, prefix=prefix)
         return [
             StoredFile(
                 filename=blob.name[len(prefix):],

@@ -14,7 +14,7 @@ from __future__ import annotations
 import sys
 import types
 from collections.abc import Iterator
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -136,9 +136,9 @@ def test_process_explicit_id_returns_processing_then_processed(
 
 def test_process_no_body_picks_oldest_created(fake_gnps_module: None) -> None:
     repo, storage = InMemoryBatchRepository(), InMemoryBatchStorage()
-    from datetime import datetime, timedelta, timezone
+    from datetime import UTC, datetime, timedelta
 
-    base = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    base = datetime(2026, 1, 1, tzinfo=UTC)
     older = repo.create(Batch(user_id="u1", name="older", created=base))
     newer = repo.create(
         Batch(user_id="u1", name="newer", created=base + timedelta(hours=1))
@@ -170,7 +170,7 @@ def test_process_missing_id_is_404(fake_gnps_module: None) -> None:
 
 def test_process_non_created_status_is_409(fake_gnps_module: None) -> None:
     repo, storage = InMemoryBatchRepository(), InMemoryBatchStorage()
-    creating = repo.create(Batch(user_id="u1", name="fresh"))  # status creating
+    creating = repo.create(Batch(user_id="u1", name="fresh"))
     client = _make_client(repo, storage, _FakeGNPSProcessor())
     resp = client.post("/process", json={"batch_id": creating.id})
     assert resp.status_code == 409
@@ -260,7 +260,7 @@ def test_timeouts_default_threshold_sweeps_old_batches(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Stamped two hours ago — older than the default 1h threshold.
-    long_ago = datetime.now(timezone.utc) - timedelta(hours=2)
+    long_ago = datetime.now(UTC) - timedelta(hours=2)
     c = _stuck(batch_repo, monkeypatch, BatchStatus.CREATING, long_ago, "c")
     p = _stuck(batch_repo, monkeypatch, BatchStatus.PROCESSING, long_ago, "p")
 
@@ -278,7 +278,7 @@ def test_timeouts_respects_explicit_older_than_seconds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Stamped 30 min ago: under the default 1h, but over an explicit 60s cutoff.
-    half_hour_ago = datetime.now(timezone.utc) - timedelta(minutes=30)
+    half_hour_ago = datetime.now(UTC) - timedelta(minutes=30)
     _stuck(batch_repo, monkeypatch, BatchStatus.PROCESSING, half_hour_ago, "p")
 
     # Default threshold leaves it (not yet an hour old).
@@ -307,7 +307,7 @@ def test_timeouts_needs_no_user_header(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # No X-User-Id is sent (the sweep is global) and it still succeeds.
-    long_ago = datetime.now(timezone.utc) - timedelta(hours=2)
+    long_ago = datetime.now(UTC) - timedelta(hours=2)
     _stuck(batch_repo, monkeypatch, BatchStatus.PROCESSING, long_ago, "p")
     resp = batch_client.post("/process/timeouts")
     assert resp.status_code == 200

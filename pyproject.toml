@@ -28,14 +28,14 @@ classifiers = [
 # Only the dependencies the current surface needs are listed; data-store and
 # other libraries are added alongside the endpoints that introduce them.
 dependencies = [
-    "fastapi>=0.165.0",
-    "uvicorn[standard]>=0.54.0",
+    "fastapi>=0.165.2",
+    "uvicorn[standard]>=0.55.0",
     "pydantic>=2.14.4",
-    "pydantic-settings>=2.16.3",
+    "pydantic-settings>=2.16.4",
     "python-multipart>=0.0.34",
-    "google-cloud-firestore>=2.34.1",
-    "google-cloud-storage>=3.17.2",
-    "mf_engine @ git+https://github.com/tarcis-io/mf_engine.git@369db953243de1d746b868f961a947df965f0d38",
+    "google-cloud-firestore>=2.34.2",
+    "google-cloud-storage>=3.17.3",
+    "mf_engine @ git+https://github.com/tarcis-io/mf_engine.git@69562c3e8451a88c3b13ac10e8dd9fd38148914c",
 ]
 
 [project.optional-dependencies]
@@ -75,7 +75,7 @@ source = ["mf_service"]
 [tool.ruff]
 src = ["src", "tests"]
 line-length = 88
-target-version = "py310"
+target-version = "py311"
 
 [tool.ruff.lint]
 # pycodestyle (E), pyflakes (F), isort (I), pyupgrade (UP), bugbear (B).

@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 
 from mf_service.domain import Batch, BatchStatus
 
-LATER = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
+LATER = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
 
 
 def test_new_batch_has_generated_id_and_timestamps() -> None:
@@ -18,8 +18,8 @@ def test_new_batch_has_generated_id_and_timestamps() -> None:
     parsed = uuid.UUID(batch.id)
     assert parsed.version == 4
     # created/updated are timezone-aware UTC and equal at birth.
-    assert batch.created.tzinfo is timezone.utc
-    assert batch.updated.tzinfo is timezone.utc
+    assert batch.created.tzinfo is UTC
+    assert batch.updated.tzinfo is UTC
     assert batch.updated == batch.created
 
 

@@ -26,7 +26,7 @@ def distribution_identity() -> tuple[str, str, str]:
     """
     try:
         meta = metadata(DISTRIBUTION)
-    except PackageNotFoundError:  # pragma: no cover - source tree, not installed
+    except PackageNotFoundError:
         return DISTRIBUTION, "", VERSION_FALLBACK
     # PackageMetadata supports __getitem__/__contains__ but not .get(); a missing
     # key yields None, so coerce the optional Summary to a plain string.

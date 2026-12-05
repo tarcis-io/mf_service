@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -17,7 +17,7 @@ from mf_service.repository import (
     InMemoryBatchRepository,
 )
 
-LATER = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
+LATER = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
 
 
 @pytest.fixture
@@ -180,7 +180,7 @@ def test_list_returns_only_the_users_batches(
 
 
 def test_list_orders_newest_first(repo: InMemoryBatchRepository) -> None:
-    base = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    base = datetime(2026, 1, 1, tzinfo=UTC)
     older = Batch(user_id="u1", name="older", created=base)
     newer = Batch(user_id="u1", name="newer", created=base + timedelta(hours=1))
     repo.create(older)
@@ -326,7 +326,7 @@ def test_claim_for_processing_rejects_non_created_status(
 ) -> None:
     # A batch still 'creating' (or already processing/processed/error) cannot be
     # claimed — only 'created' is processable.
-    creating = repo.create(Batch(user_id="u1", name="fresh"))  # status creating
+    creating = repo.create(Batch(user_id="u1", name="fresh"))
     with pytest.raises(BatchNotProcessableError):
         repo.claim_for_processing(creating.id)
     # And a 'processing' batch can't be claimed twice.
@@ -348,14 +348,14 @@ def test_claim_oldest_created_returns_none_when_empty(
 ) -> None:
     # No batches at all, and a non-created batch is not eligible.
     assert repo.claim_oldest_created() is None
-    repo.create(Batch(user_id="u1", name="creating-only"))  # status creating
+    repo.create(Batch(user_id="u1", name="creating-only"))
     assert repo.claim_oldest_created() is None
 
 
 def test_claim_oldest_created_picks_oldest_and_flips(
     repo: InMemoryBatchRepository,
 ) -> None:
-    base = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    base = datetime(2026, 1, 1, tzinfo=UTC)
     older = repo.create(Batch(user_id="u1", name="older", created=base))
     newer = repo.create(
         Batch(user_id="u2", name="newer", created=base + timedelta(hours=1))
@@ -391,7 +391,7 @@ def _at_status(
 def test_fail_timed_out_sweeps_old_in_progress_batches(
     repo: InMemoryBatchRepository, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    old = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    old = datetime(2026, 1, 1, tzinfo=UTC)
     # Two stuck batches (creating + processing) stamped 'old'.
     creating = _at_status(repo, monkeypatch, BatchStatus.CREATING, old, name="c")
     processing = _at_status(
@@ -416,7 +416,7 @@ def test_fail_timed_out_sweeps_old_in_progress_batches(
 def test_fail_timed_out_ignores_recent_and_terminal_batches(
     repo: InMemoryBatchRepository, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    old = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    old = datetime(2026, 1, 1, tzinfo=UTC)
     recent = old + timedelta(hours=2)
     cutoff = old + timedelta(hours=1)
 
@@ -433,7 +433,7 @@ def test_fail_timed_out_ignores_recent_and_terminal_batches(
 def test_fail_timed_out_empty_when_nothing_stuck(
     repo: InMemoryBatchRepository,
 ) -> None:
-    cutoff = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    cutoff = datetime(2026, 1, 1, tzinfo=UTC)
     assert repo.fail_timed_out(cutoff, error_message="x") == []
 
 

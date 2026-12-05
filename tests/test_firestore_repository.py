@@ -54,7 +54,7 @@ def _matches(value: Any, op: str, target: Any) -> bool:
     """Apply a Firestore filter operator the repo uses (``==`` or ``<``)."""
     if op == "<":
         return value is not None and value < target
-    return value == target  # "=="
+    return value == target
 
 
 class _Query:
@@ -241,9 +241,9 @@ def test_list_empty(repo: FirestoreBatchRepository) -> None:
 
 
 def test_list_scoped_and_newest_first(repo: FirestoreBatchRepository) -> None:
-    from datetime import datetime, timedelta, timezone
+    from datetime import UTC, datetime, timedelta
 
-    base = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    base = datetime(2026, 1, 1, tzinfo=UTC)
     repo.create(Batch(user_id="u1", name="older", created=base))
     repo.create(
         Batch(user_id="u1", name="newer", created=base + timedelta(hours=1))
@@ -313,11 +313,11 @@ def test_update_status_clears_message_on_non_error(
 def test_update_status_advances_updated(
     repo: FirestoreBatchRepository, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from datetime import datetime, timezone
+    from datetime import UTC, datetime
 
     batch = repo.create(Batch(user_id="u1", name="b1"))
     before = repo.get("u1", batch.id).updated
-    later = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
+    later = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
     monkeypatch.setattr("mf_service.domain.batch._now", lambda: later)
     repo.update_status(batch.id, BatchStatus.CREATED)
     assert repo.get("u1", batch.id).updated == later
@@ -352,7 +352,8 @@ def test_claim_for_processing_missing_raises(
 def test_claim_for_processing_rejects_non_created(
     repo: FirestoreBatchRepository,
 ) -> None:
-    batch = repo.create(Batch(user_id="u1", name="b1"))  # status creating
+    # A freshly created batch is 'creating', so it is not yet processable.
+    batch = repo.create(Batch(user_id="u1", name="b1"))
     with pytest.raises(BatchNotProcessableError):
         repo.claim_for_processing(batch.id)
 
@@ -360,16 +361,16 @@ def test_claim_for_processing_rejects_non_created(
 def test_claim_oldest_created_none_when_empty(
     repo: FirestoreBatchRepository,
 ) -> None:
-    repo.create(Batch(user_id="u1", name="creating-only"))  # not created
+    repo.create(Batch(user_id="u1", name="creating-only"))
     assert repo.claim_oldest_created() is None
 
 
 def test_claim_oldest_created_picks_oldest_and_flips(
     repo: FirestoreBatchRepository,
 ) -> None:
-    from datetime import datetime, timedelta, timezone
+    from datetime import UTC, datetime, timedelta
 
-    base = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    base = datetime(2026, 1, 1, tzinfo=UTC)
     older = repo.create(Batch(user_id="u1", name="older", created=base))
     newer = repo.create(
         Batch(user_id="u2", name="newer", created=base + timedelta(hours=1))
@@ -390,9 +391,9 @@ def test_claim_oldest_created_picks_oldest_and_flips(
 def test_fail_timed_out_sweeps_old_in_progress(
     repo: FirestoreBatchRepository, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from datetime import datetime, timedelta, timezone
+    from datetime import UTC, datetime, timedelta
 
-    old = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    old = datetime(2026, 1, 1, tzinfo=UTC)
     # creating + processing stamped 'old' (pin the clock so updated == old).
     monkeypatch.setattr("mf_service.domain.batch._now", lambda: old)
     c = repo.create(Batch(user_id="u1", name="c"))
@@ -419,10 +420,91 @@ def test_fail_timed_out_sweeps_old_in_progress(
 def test_fail_timed_out_empty_when_nothing_stuck(
     repo: FirestoreBatchRepository,
 ) -> None:
-    from datetime import datetime, timezone
+    from datetime import UTC, datetime
 
-    cutoff = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    cutoff = datetime(2026, 1, 1, tzinfo=UTC)
     assert repo.fail_timed_out(cutoff, error_message="x") == []
+
+
+def test_fail_timed_out_sweeps_many_batches(
+    repo: FirestoreBatchRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The sweep flips each candidate in its own transaction (so a large backlog
+    # can't overflow one commit). Seed a big batch of stuck jobs and confirm
+    # every one is swept and returned — i.e. the per-doc loop handles N >> 1.
+    from datetime import UTC, datetime, timedelta
+
+    old = datetime(2026, 1, 1, tzinfo=UTC)
+    monkeypatch.setattr("mf_service.domain.batch._now", lambda: old)
+    ids = set()
+    for i in range(50):
+        b = repo.create(Batch(user_id="u1", name=f"b{i}"))
+        repo.update_status(b.id, BatchStatus.PROCESSING)
+        ids.add(b.id)
+
+    cutoff = old + timedelta(hours=1)
+    timed_out = repo.fail_timed_out(cutoff, error_message="timed out")
+
+    assert {b.id for b in timed_out} == ids
+    assert all(b.status is BatchStatus.ERROR for b in timed_out)
+    assert repo.get("u1", next(iter(ids))).status is BatchStatus.ERROR
+
+
+def test_fail_timed_out_skips_batch_that_recovered_mid_sweep(
+    repo: FirestoreBatchRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A batch can finish (leave the in-progress state) between the candidate
+    # query and its per-doc flip. The transactional re-check must skip it, so a
+    # job that completed in that window is never clobbered back to 'error'.
+    from datetime import UTC, datetime, timedelta
+
+    old = datetime(2026, 1, 1, tzinfo=UTC)
+    monkeypatch.setattr("mf_service.domain.batch._now", lambda: old)
+    stuck = repo.create(Batch(user_id="u1", name="stuck"))
+    repo.update_status(stuck.id, BatchStatus.PROCESSING)
+    recovered = repo.create(Batch(user_id="u1", name="recovered"))
+    repo.update_status(recovered.id, BatchStatus.PROCESSING)
+
+    # Simulate the race: after the candidate query lists both, `recovered`
+    # finishes (→ processed) just before its flip. Wrap _fail_one so the first
+    # call drives `recovered` to processed, then delegates as normal.
+    real_fail_one = repo._fail_one
+
+    def racing_fail_one(batch_id: str, *, error_message: str) -> Batch | None:
+        if batch_id == recovered.id:
+            # The background job completes in the window before the flip.
+            repo.update_status(recovered.id, BatchStatus.PROCESSED)
+        return real_fail_one(batch_id, error_message=error_message)
+
+    monkeypatch.setattr(repo, "_fail_one", racing_fail_one)
+
+    cutoff = old + timedelta(hours=1)
+    timed_out = repo.fail_timed_out(cutoff, error_message="timed out")
+
+    # Only the genuinely-stuck batch is timed out; the recovered one is left as
+    # it finished.
+    assert {b.id for b in timed_out} == {stuck.id}
+    assert repo.get("u1", recovered.id).status is BatchStatus.PROCESSED
+
+
+def test_fail_one_returns_none_for_missing_batch(
+    repo: FirestoreBatchRepository,
+) -> None:
+    # A candidate can be deleted between the query and its flip; the per-doc
+    # transaction must return None (not raise) when the document is gone.
+    assert repo._fail_one("does-not-exist", error_message="x") is None
+
+
+def test_fail_one_returns_none_for_non_in_progress_batch(
+    repo: FirestoreBatchRepository,
+) -> None:
+    # The re-check also guards an already-terminal batch (e.g. two overlapping
+    # sweeps): a batch not in an in-progress status is skipped, not re-flipped.
+    batch = repo.create(Batch(user_id="u1", name="done"))
+    repo.update_status(batch.id, BatchStatus.PROCESSED)
+    assert repo._fail_one(batch.id, error_message="x") is None
+    # Untouched by the skipped flip.
+    assert repo.get("u1", batch.id).status is BatchStatus.PROCESSED
 
 
 # --- delete ------------------------------------------------------------------
@@ -453,7 +535,7 @@ def test_delete_other_user_raises(repo: FirestoreBatchRepository) -> None:
 def test_from_document_normalises_naive_timestamps_to_utc() -> None:
     # Firestore can hand back a naive datetime; it must be normalised to UTC so
     # the API always emits aware, consistent values.
-    from datetime import datetime, timezone
+    from datetime import UTC, datetime
 
     from mf_service.repository.firestore import _from_document
 
@@ -469,9 +551,9 @@ def test_from_document_normalises_naive_timestamps_to_utc() -> None:
             "error_message": None,
         }
     )
-    assert batch.created == naive.replace(tzinfo=timezone.utc)
-    assert batch.created.tzinfo is timezone.utc
-    assert batch.updated.tzinfo is timezone.utc
+    assert batch.created == naive.replace(tzinfo=UTC)
+    assert batch.created.tzinfo is UTC
+    assert batch.updated.tzinfo is UTC
 
 
 def test_to_document_round_trips_through_from_document() -> None:

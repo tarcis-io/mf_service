@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from enum import Enum
+from datetime import UTC, datetime
+from enum import StrEnum
 
 #: The exact set of files a batch upload must contain, in a stable order. The
 #: create endpoint requires one upload part per name; the engine consumes them
@@ -24,11 +24,11 @@ REQUIRED_BATCH_FILES: tuple[str, ...] = (
 )
 
 
-class BatchStatus(str, Enum):
+class BatchStatus(StrEnum):
     """Lifecycle state of a batch.
 
-    A ``str`` enum so values serialise as plain strings ("creating", ...) over
-    HTTP and into storage, while staying type-safe in Python.
+    A :class:`~enum.StrEnum` so values serialise as plain strings ("creating",
+    ...) over HTTP and into storage, while staying type-safe in Python.
 
     The intended flow is ``creating -> created`` then
     ``created -> processing -> processed``, with ``error`` as the shared failure
@@ -50,7 +50,7 @@ def _new_id() -> str:
 
 def _now() -> datetime:
     """Return the current time as a timezone-aware UTC timestamp."""
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 @dataclass

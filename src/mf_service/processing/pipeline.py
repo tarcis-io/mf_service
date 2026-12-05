@@ -37,9 +37,23 @@ _GNPS_FEATURE_TABLE_FILE = "gnps_feature_table_reformated.csv"
 _GNPS_LIBRARY_FILE = "gnps_merged_results.tsv"
 
 
-def _read_table(data: bytes, *, delimiter: str = ",") -> list[dict[str, Any]]:
-    """Parse CSV/TSV bytes into records (one dict per row)."""
-    text = data.decode("utf-8-sig")  # tolerate a BOM from exported tables
+def _read_table(
+    data: bytes, *, name: str, delimiter: str = ","
+) -> list[dict[str, Any]]:
+    """Parse CSV/TSV bytes into records (one dict per row).
+
+    Inputs are required to be UTF-8 (a leading BOM is tolerated). A file in
+    another encoding raises a clear :class:`ValueError` naming it, rather than
+    letting a raw ``UnicodeDecodeError`` surface — so the batch's error_message
+    tells the caller which file to re-export and why. ``name`` is the file's name
+    (used only for that message).
+    """
+    try:
+        text = data.decode("utf-8-sig")  # tolerate a BOM from exported tables
+    except UnicodeDecodeError as exc:
+        raise ValueError(
+            f"{name} is not valid UTF-8; re-export it as UTF-8."
+        ) from exc
     reader = csv.DictReader(io.StringIO(text), delimiter=delimiter)
     return [dict(row) for row in reader]
 
@@ -93,13 +107,16 @@ class GNPSAnnotationTask:
 
         gnps_input = GNPSInput(
             annotations=_read_table(
-                ctx.storage.download(ctx.batch_id, _GNPS_ANNOTATIONS_FILE)
+                ctx.storage.download(ctx.batch_id, _GNPS_ANNOTATIONS_FILE),
+                name=_GNPS_ANNOTATIONS_FILE,
             ),
             feature_table=_read_table(
-                ctx.storage.download(ctx.batch_id, _GNPS_FEATURE_TABLE_FILE)
+                ctx.storage.download(ctx.batch_id, _GNPS_FEATURE_TABLE_FILE),
+                name=_GNPS_FEATURE_TABLE_FILE,
             ),
             library=_read_table(
                 ctx.storage.download(ctx.batch_id, _GNPS_LIBRARY_FILE),
+                name=_GNPS_LIBRARY_FILE,
                 delimiter="\t",
             ),
         )

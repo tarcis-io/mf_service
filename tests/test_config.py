@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from pydantic import ValidationError
 
 from mf_service.core.config import Settings, get_settings
 from mf_service.core.identity import distribution_identity
@@ -73,6 +74,25 @@ def test_server_overrides_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     settings = Settings()
     assert settings.host == "127.0.0.1"
     assert settings.port == 9001
+
+
+def test_processing_timeout_default() -> None:
+    assert Settings().processing_timeout_seconds == 3600
+
+
+def test_processing_timeout_override_from_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MF_SERVICE_PROCESSING_TIMEOUT_SECONDS", "1800")
+    assert Settings().processing_timeout_seconds == 1800
+
+
+@pytest.mark.parametrize("value", [0, -1])
+def test_processing_timeout_must_be_positive(value: int) -> None:
+    # Field(ge=1): a misconfigured non-positive value is rejected at load, so a
+    # bad env can't make the sweep time out batches that only just started.
+    with pytest.raises(ValidationError):
+        Settings(processing_timeout_seconds=value)
 
 
 def test_get_settings_is_cached() -> None:

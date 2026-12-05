@@ -37,30 +37,25 @@ class Settings(BaseSettings):
     description: str = ""
     version: str = ""
 
+    # Each field below is documented for users in the README's Configuration
+    # table and .env.example; comments here note only what the code relies on.
+
     # HTTP server (consumed by the __main__ entry point / uvicorn).
     host: str = "0.0.0.0"
     port: int = 8000
 
-    # Firestore (batch storage). project is optional: left blank, the client
-    # auto-detects it from Application Default Credentials (the Cloud Run norm).
-    # database defaults to Firestore's built-in unnamed "(default)" database; set
-    # a name to target a named one. batches_collection is the collection batches
-    # are stored in.
+    # Firestore (batch storage). project is optional (hence str | None): blank
+    # means auto-detect from Application Default Credentials.
     firestore_project: str | None = None
     firestore_database: str = "(default)"
     batches_collection: str = "batches"
 
-    # Cloud Storage (batch file uploads). project auto-detects from Application
-    # Default Credentials when blank (the Firestore project is reused). The
-    # bucket holds one folder per batch (<bucket>/<batch id>/<file>).
+    # Cloud Storage (batch file uploads); reuses the Firestore project above.
     storage_bucket: str = "batches"
-    # Max size accepted per uploaded file; a larger file is rejected with 413.
     max_upload_bytes: int = 10 * 1024 * 1024  # 10 MiB
 
-    # Processing. A batch stuck in an in-progress status (creating/processing)
-    # longer than this is considered timed out by POST /process/timeouts, which
-    # moves it to error. Overridable per-request on that endpoint. Constrained
-    # to >= 1 so a misconfigured env can't time out batches that just started.
+    # Processing timeout for POST /process/timeouts. Constrained to >= 1 so a
+    # misconfigured env can't time out batches that only just started.
     processing_timeout_seconds: int = Field(default=3600, ge=1)  # 1 hour
 
     @model_validator(mode="after")

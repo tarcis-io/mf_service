@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import threading
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Protocol, runtime_checkable
 
 
@@ -98,7 +98,7 @@ class InMemoryBatchStorage:
             key = (batch_id, filename)
             self._objects[key] = data
             self._content_types[key] = content_type or "application/octet-stream"
-            self._updated[key] = datetime.now(timezone.utc)
+            self._updated[key] = datetime.now(UTC)
 
     def list_files(self, batch_id: str) -> list[StoredFile]:
         with self._lock:

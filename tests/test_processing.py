@@ -133,6 +133,27 @@ def test_run_pipeline_reads_library_as_tsv(fake_gnps: None) -> None:
     assert processor.received.library == [{"feature_id": "1", "x": "y"}]
 
 
+def test_run_pipeline_rejects_non_utf8_input(fake_gnps: None) -> None:
+    # A non-UTF-8 input file fails with a clear ValueError naming the file,
+    # rather than a raw UnicodeDecodeError. 0xFF is not valid UTF-8.
+    storage = InMemoryBatchStorage()
+    _seed_inputs(storage, "b1")
+    storage.upload("b1", "mzmine_annotations.csv", b"\xff\xfe bad bytes")
+
+    with pytest.raises(ValueError, match="mzmine_annotations.csv"):
+        run_pipeline("b1", storage, _FakeGNPSProcessor())
+
+
+def test_run_pipeline_tolerates_utf8_bom(fake_gnps: None) -> None:
+    # A leading UTF-8 BOM (common from spreadsheet exports) is stripped, not
+    # treated as part of the first column name.
+    storage = InMemoryBatchStorage()
+    _seed_inputs(storage, "b1")
+    storage.upload("b1", "mzmine_annotations.csv", b"\xef\xbb\xbffeature_id\n1")
+
+    run_pipeline("b1", storage, _FakeGNPSProcessor())  # must not raise
+
+
 def test_gnps_task_is_a_pipeline_task(fake_gnps: None) -> None:
     # The default task reads/writes only through the context; a direct run over
     # a seeded context records the output on it.

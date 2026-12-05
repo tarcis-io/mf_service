@@ -1,10 +1,10 @@
 """Tests for the /batches CRUD routes.
 
 These exercise the full HTTP surface against an isolated in-memory repository
-and file store (the ``batch_client`` fixture), including user scoping via the
-X-User-Id header, the multipart create + background upload, and the 404/409/413/
-422 mappings. TestClient runs background tasks before returning, so a create
-call's upload has already finished (and flipped the status) once it returns.
+and file store (the ``batch_client`` fixture — see its docstring for how the
+create endpoint's background upload is already done once the call returns),
+including user scoping via the X-User-Id header, the multipart create +
+background upload, and the 404/409/413/422 mappings.
 """
 
 from __future__ import annotations
@@ -198,6 +198,35 @@ def test_create_file_over_limit_is_413(batch_client: TestClient) -> None:
     assert resp.status_code == 413
 
 
+class _ShimUpload:
+    """Minimal UploadFile stand-in: a .file that records how much was read."""
+
+    def __init__(self, data: bytes, filename: str = "f.csv") -> None:
+        self.file = io.BytesIO(data)
+        self.filename = filename
+
+
+def test_read_within_limit_accepts_exactly_at_limit() -> None:
+    # A part of exactly max_bytes is allowed (the boundary is "> max_bytes").
+    up = _ShimUpload(b"x" * 100)
+    data = batches_module._read_within_limit(up, 100)  # type: ignore[arg-type]
+    assert data == b"x" * 100
+
+
+def test_read_within_limit_rejects_one_over_and_stops_reading() -> None:
+    # One byte over the limit is a 413 — and crucially the read is bounded: it
+    # pulls at most max_bytes + 1 bytes, never the whole oversize body (M7).
+    from fastapi import HTTPException
+
+    data = b"x" * 10_000
+    up = _ShimUpload(data)
+    with pytest.raises(HTTPException) as exc:
+        batches_module._read_within_limit(up, 100)  # type: ignore[arg-type]
+    assert exc.value.status_code == 413
+    # Only 101 bytes were consumed from the 10 KB source, not all of it.
+    assert up.file.tell() == 101
+
+
 def test_create_upload_failure_sets_error_status_and_message(
     batch_client: TestClient,
     batch_repo: InMemoryBatchRepository,
@@ -353,6 +382,36 @@ def test_download_file_returns_bytes_and_disposition(
     disp = resp.headers["content-disposition"]
     assert "attachment" in disp
     assert "mzmine_metadata.csv" in disp
+
+
+# --- Content-Disposition construction (unit) ---------------------------------
+
+
+def test_content_disposition_ascii_name() -> None:
+    # A plain ASCII name appears verbatim in both the legacy filename and the
+    # RFC 5987 filename* (percent-encoded).
+    disp = batches_module._content_disposition("report.csv")
+    assert disp == "attachment; filename=\"report.csv\"; filename*=UTF-8''report.csv"
+
+
+def test_content_disposition_strips_quotes_and_control_chars() -> None:
+    # A double-quote / backslash can't leak into the quoted legacy form (it would
+    # break out of it); filename* still carries the full, percent-encoded name.
+    disp = batches_module._content_disposition('a"b\\c.csv')
+    assert 'filename="abc.csv"' in disp
+    assert "filename*=UTF-8''a%22b%5Cc.csv" in disp
+
+
+def test_content_disposition_all_non_ascii_name_falls_back_to_download() -> None:
+    # A name with NO ASCII characters strips to empty; the legacy filename must
+    # not become filename="" — it falls back to "download", while filename* still
+    # carries the real name. (Use a name with no ASCII, not even an extension.)
+    disp = batches_module._content_disposition("数据")
+    assert 'filename="download"' in disp
+    assert "filename=\"\"" not in disp
+    # The real name survives in filename* (percent-encoded UTF-8).
+    assert "filename*=UTF-8''" in disp
+    assert "%" in disp.split("filename*=UTF-8''", 1)[1]
 
 
 def test_download_missing_file_is_404(batch_client: TestClient) -> None:
@@ -635,7 +694,7 @@ def test_created_batch_is_visible_through_the_repository(
     # The route and the fixture share one repository, so a created batch is
     # retrievable directly — proving the route actually persisted it. By the time
     # _create returns, the background upload has finished and flipped it to
-    # 'created' (TestClient runs background tasks before returning).
+    # 'created'.
     created = _create(batch_client, "b1")
     stored = batch_repo.get(USER, created["id"])
     assert stored.name == "b1"
