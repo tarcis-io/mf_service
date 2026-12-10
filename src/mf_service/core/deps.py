@@ -2,10 +2,15 @@
 
 Routes obtain the calling user's id and the batch repository through providers
 declared here (via ``Depends``) rather than constructing them inline. This keeps
-construction in one place, lets tests swap implementations with
-``app.dependency_overrides``, and gives a single spot to decide a dependency's
+construction in one place and gives a single spot to decide a dependency's
 lifetime. The ``*Dep`` ``Annotated`` aliases let routes write ``user_id:
 UserIdDep`` instead of repeating the ``Depends`` wiring.
+
+Because every backend is reached through one of these providers, tests swap in
+the in-memory implementations (and fake clients) via
+``app.dependency_overrides[provider]`` — so the whole route surface is exercised
+with no live Firestore, bucket, or engine. That override seam is why the
+providers and client builders below are each their own function.
 """
 
 from __future__ import annotations
@@ -54,9 +59,9 @@ def _build_firestore_client(
     """Build (once per project+database) the Firestore client.
 
     Its own function so it is both lazily imported (importing this module never
-    pulls in the Firestore library) and a patch point tests swap to exercise
-    :func:`get_batch_repository` without a live connection. ``project`` left
-    ``None`` auto-detects from Application Default Credentials.
+    pulls in the Firestore library) and the patch point tests swap (see the
+    module docstring). ``project`` left ``None`` auto-detects from Application
+    Default Credentials.
     """
     from google.cloud import firestore
 
@@ -71,9 +76,7 @@ def get_batch_repository(
     """Return the :class:`~mf_service.repository.BatchRepository`.
 
     Builds the Firestore-backed repository from settings (database and
-    collection name, project auto-detected unless configured). Tests override it
-    with ``app.dependency_overrides[get_batch_repository]`` to supply the
-    in-memory implementation, so no live Firestore is needed to exercise routes.
+    collection name, project auto-detected unless configured).
     """
     client = _build_firestore_client(
         settings.firestore_project, settings.firestore_database
@@ -93,7 +96,7 @@ def _build_storage_client(
     """Build (once per project) the Cloud Storage client.
 
     As with :func:`_build_firestore_client`: its own function to stay lazily
-    imported and patchable by tests. ``project`` left ``None`` auto-detects from
+    imported and patchable. ``project`` left ``None`` auto-detects from
     Application Default Credentials (the same GCP project as Firestore).
     """
     from google.cloud import storage
@@ -109,9 +112,7 @@ def get_batch_storage(
     """Return the :class:`~mf_service.storage.BatchStorage`.
 
     Builds the GCS-backed storage from settings (bucket name, project
-    auto-detected unless configured). Tests override it with
-    ``app.dependency_overrides[get_batch_storage]`` to supply the in-memory
-    implementation, so no live bucket is needed to exercise routes.
+    auto-detected unless configured).
     """
     client = _build_storage_client(settings.firestore_project)
     return GCSBatchStorage(client, bucket=settings.storage_bucket)
@@ -121,8 +122,7 @@ BatchStorageDep = Annotated[BatchStorage, Depends(get_batch_storage)]
 
 
 # The annotation processor is built by the engine seam (core.engine); the alias
-# lets the /process route write `processor: AnnotationProcessorDep`. Tests
-# override get_annotation_processor to supply a fake.
+# lets the /process route write `processor: AnnotationProcessorDep`.
 AnnotationProcessorDep = Annotated[
     "AnnotationProcessor", Depends(get_annotation_processor)
 ]

@@ -256,20 +256,13 @@ class FirestoreBatchRepository:
     def fail_timed_out(
         self, older_than: datetime, *, error_message: str
     ) -> list[Batch]:
-        # Done in two phases so the sweep can't overflow a single transaction.
-        # A Firestore transaction caps the work it may commit (historically ~500
-        # writes; also a total-size limit), and this sweep is the one operation
-        # that can match a large backlog at once — e.g. after an outage left many
-        # jobs wedged. So phase 1 *reads* the candidates with one plain (non-
-        # transactional) query per in-progress status, and phase 2 flips each in
-        # its own small transaction via `_fail_one`. The sweep needs no global
-        # atomicity — only each individual flip must be atomic — so nothing is
-        # lost by not doing it all in one commit.
-        #
-        # One query per status (status == s AND updated < cutoff), each needing a
-        # composite index on (status, updated); Firestore's first-run error links
-        # straight to creating it. A batch holds one status, so the per-status
-        # candidate lists never overlap.
+        # Two phases, because a Firestore transaction caps the writes it may
+        # commit (~500) and a post-outage backlog can exceed that: phase 1 reads
+        # candidates with a plain query per in-progress status, phase 2 flips each
+        # in its own small transaction (`_fail_one`). Only each flip needs to be
+        # atomic, not the sweep as a whole. Each query (status == s AND
+        # updated < cutoff) needs a composite index on (status, updated);
+        # Firestore's first-run error links straight to creating it.
         from google.cloud.firestore import FieldFilter
 
         candidate_ids = [

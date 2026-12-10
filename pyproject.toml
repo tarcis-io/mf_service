@@ -64,8 +64,9 @@ mf_service = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# Coverage runs by default; the 100% gate keeps untested code out of CI.
-# Lines that can't be exercised in-process are marked `# pragma: no cover`.
+# Coverage runs by default; the 100% gate fails `pytest` on any untested line,
+# so `make check` (and any CI that runs it) rejects it. Lines that can't be
+# exercised in-process are marked `# pragma: no cover`.
 addopts = "--cov=mf_service --cov-report=term-missing --cov-fail-under=100"
 
 [tool.coverage.run]

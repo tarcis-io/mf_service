@@ -199,8 +199,8 @@ def create_batch(
     """
     cleaned_name = _clean_name(name)
 
-    # Collect the uploads in the canonical order and read each within the limit.
-    # (A missing part is already a 422 from FastAPI's required-parameter check.)
+    # A missing part is already a 422 from FastAPI's required-parameter check;
+    # read each in REQUIRED_BATCH_FILES order so stored files share one order.
     uploads = {
         "mzmine_annotations.csv": mzmine_annotations,
         "mzmine_full_feature_table.csv": mzmine_full_feature_table,

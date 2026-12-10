@@ -87,9 +87,8 @@ The service identity and the engine version it is running against:
 `mf_engine.__version__` — the engine's own single source of truth — so the two
 projects never disagree about which engine build is deployed.
 
-Note: in an uninstalled source tree the metadata is unavailable, so `version`
-falls back to `"0.0.0"`; run from an installed package (`pip install -e .`) to
-see the real versions.
+Run from an installed package to see the real versions; an uninstalled source
+tree reports `"0.0.0"` (see [Version](#version)).
 
 ### Batches
 
@@ -352,8 +351,8 @@ mypy                    # type-check (config in pyproject.toml drives what's che
 ```
 
 `pytest` runs with coverage by default (configured in `pyproject.toml`): it
-prints the missing lines and fails if coverage drops below the gate, so new
-untested code is caught in CI.
+prints the missing lines and fails if coverage drops below the 100% gate, so new
+untested code fails the test run.
 
 Or run all three at once with the bundled `Makefile`:
 
@@ -363,79 +362,28 @@ make check        # lint + type-check + tests
 
 ## Layout
 
-```
-mf_service/
-├── pyproject.toml                   # repository root
-├── README.md
-├── LICENSE
-├── Makefile
-├── Procfile                         # Cloud Run web process
-├── .env.example
-├── src/
-│   └── mf_service/                  # the importable package
-│       ├── __init__.py              # exposes `app`, `create_app`, `__version__`
-│       ├── __main__.py              # console entry point (uvicorn)
-│       ├── app.py                   # the FastAPI application factory
-│       ├── py.typed                 # PEP 561 typing marker
-│       ├── core/                    # cross-cutting infrastructure
-│       │   ├── __init__.py          # re-exports `__version__` (single source)
-│       │   ├── identity.py          # service name/description/version from metadata
-│       │   ├── config.py            # Settings (pydantic-settings)
-│       │   ├── engine.py            # mf_engine seam: version + annotation processor (lazy)
-│       │   ├── deps.py              # Depends seams (X-User-Id, repo, storage, processor)
-│       │   └── jobs.py              # shared background-job finaliser (terminal status + cleanup)
-│       ├── domain/                  # storage-agnostic entities (no framework deps)
-│       │   ├── __init__.py
-│       │   └── batch.py             # Batch entity + BatchStatus + REQUIRED_BATCH_FILES
-│       ├── repository/              # persistence contracts + implementations
-│       │   ├── __init__.py
-│       │   ├── batch.py             # BatchRepository Protocol + InMemory impl + errors
-│       │   └── firestore.py         # Firestore-backed BatchRepository (the default)
-│       ├── storage/                 # object-store contracts + implementations
-│       │   ├── __init__.py
-│       │   ├── batch.py             # BatchStorage Protocol + InMemory impl + StoredFile + errors
-│       │   └── gcs.py               # Cloud Storage-backed BatchStorage (the default)
-│       ├── processing/              # the batch processing pipeline (engine work)
-│       │   ├── __init__.py
-│       │   └── pipeline.py          # PipelineTask + AnnotationTask + run_pipeline
-│       ├── schemas/                 # request/response models (API contracts)
-│       │   ├── __init__.py
-│       │   ├── version.py           # VersionResponse
-│       │   ├── batch.py             # Batch rename request + batch/file responses
-│       │   └── process.py           # ProcessRequest (optional batch_id)
-│       └── api/
-│           ├── __init__.py          # the API package (grouped by version)
-│           └── v1/
-│               ├── __init__.py      # aggregates the v1 routes into one router
-│               ├── version.py       # GET /version
-│               ├── batches.py       # /batches CRUD + upload/background + files + error handlers
-│               └── process.py       # POST /process (+ background pipeline) + /process/timeouts
-└── tests/
-    ├── conftest.py                  # shared fixtures (TestClient, engine stub, batch repo/storage)
-    ├── test_package.py              # package surface + app factory
-    ├── test_main.py                 # console entry point (uvicorn wiring)
-    ├── test_config.py               # Settings + env overrides + cache
-    ├── test_engine.py               # mf_engine version seam
-    ├── test_version.py              # /version endpoint
-    ├── test_deps.py                 # Depends seams (user id, repo/storage providers)
-    ├── test_domain.py               # Batch entity (defaults, status, updated)
-    ├── test_repository.py           # in-memory BatchRepository + claims
-    ├── test_firestore_repository.py # Firestore repo (fake client)
-    ├── test_storage.py              # in-memory + GCS BatchStorage (fake client)
-    ├── test_processing.py           # processing pipeline (fake engine)
-    ├── test_batches.py              # /batches CRUD + upload + files + scoping + error mapping
-    └── test_process.py              # POST /process + /process/timeouts
-```
+The package uses the **src layout** (`src/mf_service/`) so tests always run
+against the installed package, not a stray copy on the path — matching
+`mf_engine`. It is organised by layer, each a subpackage whose own module
+docstrings are the detailed reference:
 
-This uses the **src layout** so tests always run against the installed package,
-not a stray copy on the path — matching `mf_engine`. The layers are kept
-separate: storage-agnostic entities in `domain/`, persistence behind a contract
-in `repository/`, file storage behind a contract in `storage/`, the engine
-pipeline in `processing/`, API contracts in `schemas/`, cross-cutting plumbing in
-`core/`, and routes grouped under `api/v1` (one module per resource). A new endpoint is a new module under `api/v1`
-included in its `__init__.py`, plus its schema under `schemas/` —
-nothing else in the app changes, and a second API version (`api/v2`) slots in
-alongside the first without disturbing it.
+- `domain/` — storage-agnostic entities (the `Batch` entity and its status), no
+  framework or backend dependencies.
+- `repository/` — the `BatchRepository` persistence contract, its Firestore
+  implementation (the default), and an in-memory one for tests.
+- `storage/` — the `BatchStorage` object-store contract, its Cloud Storage
+  implementation (the default), and an in-memory one for tests.
+- `processing/` — the batch processing pipeline that runs the engine.
+- `schemas/` — the request/response models (the API contracts).
+- `core/` — cross-cutting plumbing: config, the `mf_engine` seam, the `Depends`
+  providers, and the shared background-job finaliser.
+- `api/v1/` — the routes, one module per resource, aggregated into one router.
+
+Routes depend on the `repository`/`storage` *contracts*, never a concrete
+backend, so the HTTP layer is unaware of how batches and files are stored (and
+the in-memory implementations back the tests with no cloud access). Grouping
+routes under `api/v1` lets a second API version (`api/v2`) slot in alongside the
+first without disturbing it.
 
 ## Adding an endpoint
 

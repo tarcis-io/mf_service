@@ -1,9 +1,9 @@
 """The :class:`BatchStorage` contract and an in-memory implementation.
 
 Batch files live under one folder per batch (``<batch id>/<filename>``) in an
-object store. Routes depend on this contract (via ``Depends``), never on a
-concrete backend, so the HTTP layer is unaware of how files are stored and the
-in-memory impl can back the tests without any cloud access.
+object store. The contract/backend split is described in the package docstring
+(:mod:`mf_service.storage`); the in-memory impl here backs the tests without any
+cloud access.
 """
 
 from __future__ import annotations
