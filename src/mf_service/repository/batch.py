@@ -10,7 +10,6 @@ each to an HTTP status once.
 from __future__ import annotations
 
 import threading
-from dataclasses import replace
 from datetime import datetime
 from typing import Protocol, runtime_checkable
 
@@ -133,15 +132,8 @@ class InMemoryBatchRepository:
 
     @staticmethod
     def _snapshot(batch: Batch) -> Batch:
-        """Return an independent copy of ``batch``.
-
-        ``updated`` is ``init=False`` so ``replace()`` cannot carry it through
-        the constructor (``__post_init__`` would reset it to ``created``); it is
-        restored explicitly so a copy preserves the real last-change time.
-        """
-        copy = replace(batch)
-        copy.updated = batch.updated
-        return copy
+        """Return an independent copy of ``batch`` (see :meth:`Batch.copy`)."""
+        return batch.copy()
 
     def _name_taken(
         self, user_id: str, name: str, *, exclude_id: str | None = None

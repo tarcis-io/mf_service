@@ -23,6 +23,7 @@ from mf_service.core.deps import (
     BatchRepositoryDep,
     BatchStorageDep,
 )
+from mf_service.core.jobs import finish_batch_job
 from mf_service.domain import BatchStatus
 from mf_service.processing import run_pipeline
 from mf_service.repository import BatchNotFoundError, BatchRepository
@@ -57,25 +58,31 @@ def _run_pipeline_then_finish(
     Runs every pipeline task over the batch, uploads whatever files they
     produced to ``<batch id>/<name>``, and moves the batch to ``processed``. Any
     failure moves it to ``error`` with the exception text instead. Both outcomes
-    stamp ``updated``. If the batch was deleted mid-run, the status write raises
-    :class:`~mf_service.repository.BatchNotFoundError`, which is a benign no-op.
+    stamp ``updated``. Finalisation (and the batch-deleted-mid-run case) is
+    handled by :func:`~mf_service.core.jobs.finish_batch_job`.
+
+    The outputs are uploaded one by one before the batch is marked ``processed``.
+    With today's single output (``annotations.csv``) this is all-or-nothing; once
+    the pipeline produces several, a failure mid-upload would leave earlier
+    outputs stored while the batch moves to ``error`` — revisit (e.g. upload
+    atomically, or clean partial outputs on failure) when a task emits more than
+    one file.
     """
-    try:
+
+    def _process() -> None:
         outputs = run_pipeline(batch_id, storage, processor)
         for name, data in outputs.items():
             storage.upload(
                 batch_id, name, data, content_type=_content_type_for(name)
             )
-        repo.update_status(batch_id, BatchStatus.PROCESSED)
-    except BatchNotFoundError:
-        return  # batch deleted mid-processing; nothing to mark
-    except Exception as exc:  # noqa: BLE001 - any task failure → error state
-        try:
-            repo.update_status(
-                batch_id, BatchStatus.ERROR, error_message=str(exc)
-            )
-        except BatchNotFoundError:
-            return  # deleted after the failure; nothing to mark
+
+    finish_batch_job(
+        repo,
+        storage,
+        batch_id,
+        success_status=BatchStatus.PROCESSED,
+        work=_process,
+    )
 
 
 @router.post(

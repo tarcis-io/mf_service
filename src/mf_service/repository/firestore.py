@@ -56,21 +56,20 @@ def _from_document(data: dict[str, Any] | None) -> Batch:
 
     ``data`` is optional because ``snapshot.to_dict()`` is, but every call site
     confirms the document exists first; ``None`` means it vanished mid-operation,
-    so we fail loudly. ``updated`` is assigned after construction because it is
-    not an ``__init__`` argument (see :class:`~mf_service.domain.Batch`).
+    so we fail loudly. :meth:`~mf_service.domain.Batch.reconstitute` restores the
+    stored ``updated`` (an ``init=False`` field) in one place.
     """
     if data is None:
         raise ValueError("document has no data")
-    batch = Batch(
+    return Batch.reconstitute(
         id=data["id"],
         user_id=data["user_id"],
         name=data["name"],
         created=_as_utc(data["created"]),
+        updated=_as_utc(data["updated"]),
         status=BatchStatus(data["status"]),
         error_message=data.get("error_message"),
     )
-    batch.updated = _as_utc(data["updated"])
-    return batch
 
 
 def _status_fields(batch: Batch) -> dict[str, Any]:

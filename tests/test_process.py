@@ -230,17 +230,18 @@ def test_process_pipeline_error_sets_error_status_and_message(
 # repository that has no such batch.
 
 
-def test_background_job_success_path_is_noop_if_batch_gone(
+def test_background_job_success_path_cleans_up_if_batch_gone(
     fake_engine_module: None,
 ) -> None:
-    # Pipeline succeeds, but update_status(PROCESSED) on a missing batch raises
-    # BatchNotFoundError — swallowed, nothing marked (covers the success-path
-    # except).
+    # Pipeline succeeds and uploads the output, but the batch was deleted
+    # mid-run, so update_status(PROCESSED) raises BatchNotFoundError — swallowed,
+    # and the now-orphaned output is dropped (covers the success-path cleanup).
     repo, storage = InMemoryBatchRepository(), InMemoryBatchStorage()
     _seed_inputs(storage, "ghost")  # inputs exist so the pipeline can run
     _run_pipeline_then_finish(repo, storage, _FakeAnnotationProcessor(), "ghost")
-    # The output was produced and uploaded, but no batch record exists to mark.
-    assert "annotations.csv" in storage.files_for("ghost")
+    # No batch record exists to mark, and the output it wrote has been cleaned up
+    # so nothing is left orphaned under a batch that no longer exists.
+    assert "annotations.csv" not in storage.files_for("ghost")
     with pytest.raises(BatchNotFoundError):  # no such batch was ever marked
         repo.get(USER, "ghost")
 

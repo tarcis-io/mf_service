@@ -56,6 +56,17 @@ precisely so it honours Cloud Run's `PORT`. Deploy with:
 gcloud run deploy mf-service --source .
 ```
 
+**Background jobs and CPU allocation.** The upload and processing jobs run
+in-process (FastAPI `BackgroundTasks`), i.e. after the response is sent. Under
+Cloud Run's default request-based CPU allocation, CPU is throttled to near-zero
+once a response is returned, so an in-process background job can stall until the
+next request arrives — leaving a batch wedged in `creating`/`processing`. Deploy
+with **CPU always allocated** (`gcloud run deploy ... --no-cpu-throttling`) so
+these jobs run to completion. The `POST /process/timeouts` sweep
+([below](#timing-out-stuck-batches)) is the backstop for jobs that still don't
+finish (e.g. the instance is torn down mid-job), not a substitute for allocating
+the CPU to run them.
+
 ## Endpoints
 
 ### `GET /version`
@@ -371,7 +382,8 @@ mf_service/
 │       │   ├── identity.py          # service name/description/version from metadata
 │       │   ├── config.py            # Settings (pydantic-settings)
 │       │   ├── engine.py            # mf_engine seam: version + annotation processor (lazy)
-│       │   └── deps.py              # Depends seams (X-User-Id, repo, storage, processor)
+│       │   ├── deps.py              # Depends seams (X-User-Id, repo, storage, processor)
+│       │   └── jobs.py              # shared background-job finaliser (terminal status + cleanup)
 │       ├── domain/                  # storage-agnostic entities (no framework deps)
 │       │   ├── __init__.py
 │       │   └── batch.py             # Batch entity + BatchStatus + REQUIRED_BATCH_FILES

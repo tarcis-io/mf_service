@@ -44,6 +44,7 @@ from fastapi.responses import JSONResponse, Response
 
 from mf_service.core.config import Settings, get_settings
 from mf_service.core.deps import BatchRepositoryDep, BatchStorageDep, UserIdDep
+from mf_service.core.jobs import finish_batch_job
 from mf_service.domain import REQUIRED_BATCH_FILES, Batch, BatchStatus
 from mf_service.repository import BatchRepository
 from mf_service.schemas import BatchFileResponse, BatchResponse, BatchUpdateRequest
@@ -108,17 +109,21 @@ def _upload_files_then_finish(
 
     Uploads each file to ``<bucket>/<batch id>/<filename>``; on success moves the
     batch to ``created``, and on any failure to ``error`` with the message. Both
-    outcomes stamp ``updated`` (the repository's ``update_status`` does that).
+    outcomes stamp ``updated``. Finalisation (and the batch-deleted-mid-upload
+    case) is handled by :func:`~mf_service.core.jobs.finish_batch_job`.
     """
-    try:
+
+    def _upload() -> None:
         for filename, data, content_type in files:
             storage.upload(batch_id, filename, data, content_type=content_type)
-    except Exception as exc:  # noqa: BLE001 - any upload failure → error state
-        repo.update_status(
-            batch_id, BatchStatus.ERROR, error_message=str(exc)
-        )
-    else:
-        repo.update_status(batch_id, BatchStatus.CREATED)
+
+    finish_batch_job(
+        repo,
+        storage,
+        batch_id,
+        success_status=BatchStatus.CREATED,
+        work=_upload,
+    )
 
 
 def _content_disposition(filename: str) -> str:
@@ -215,7 +220,7 @@ def create_batch(
     batch = Batch(user_id=user_id, name=cleaned_name)
     created = repo.create(batch)
 
-    # Upload after responding; the task owns the created→created/error move.
+    # Upload after responding; the task owns the creating→created/error move.
     background.add_task(
         _upload_files_then_finish, repo, storage, created.id, files
     )

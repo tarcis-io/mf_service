@@ -66,7 +66,9 @@ class _Query:
         self._store = store
         self._predicates = predicates
 
-    def where(self, *, filter: _FieldFilter) -> _Query:  # noqa: A002
+    # `filter` shadows the builtin deliberately — it mirrors Firestore's own
+    # `.where(filter=...)` keyword, so the fake must use the same name.
+    def where(self, *, filter: _FieldFilter) -> _Query:
         return _Query(
             self._store,
             [*self._predicates, (filter.field, filter.op, filter.value)],

@@ -78,8 +78,12 @@ line-length = 88
 target-version = "py311"
 
 [tool.ruff.lint]
-# pycodestyle (E), pyflakes (F), isort (I), pyupgrade (UP), bugbear (B).
-select = ["E", "F", "I", "UP", "B"]
+# pycodestyle (E), pyflakes (F), isort (I), pyupgrade (UP), bugbear (B),
+# blind-except (BLE), and unused-noqa (RUF100). BLE makes the deliberate
+# `except Exception` in the background-job finaliser an explicit, reviewed
+# `# noqa`; RUF100 then fails the lint if any `# noqa` stops being needed, so a
+# suppression can't silently go inert.
+select = ["E", "F", "I", "UP", "B", "BLE", "RUF100"]
 
 [tool.mypy]
 python_version = "3.11"

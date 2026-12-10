@@ -250,6 +250,25 @@ def test_create_upload_failure_sets_error_status_and_message(
     assert stored.updated >= stored.created
 
 
+def test_create_upload_job_cleans_up_if_batch_deleted_mid_upload() -> None:
+    # The 201 is sent before the upload job runs, so a DELETE can land in
+    # between: the record (and the files that existed then) are gone before the
+    # job's files land and its final status write. Drive the job directly for a
+    # batch that no longer exists: it must not raise, and the files it wrote must
+    # be cleaned up rather than left orphaned under a missing batch (C1).
+    repo = InMemoryBatchRepository()
+    storage = InMemoryBatchStorage()
+    files = [
+        (filename, b"data", "text/csv") for filename in REQUIRED_BATCH_FILES
+    ]
+
+    batches_module._upload_files_then_finish(repo, storage, "ghost", files)
+
+    # The uploads ran (files were written) but, finding no batch to mark, the job
+    # dropped them, so nothing is orphaned.
+    assert storage.files_for("ghost") == {}
+
+
 def test_create_response_field_types(batch_client: TestClient) -> None:
     # The wire format: timestamps are ISO strings, status is a string, and an
     # unset error_message is null — guards against a field silently changing type.

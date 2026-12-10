@@ -79,3 +79,39 @@ def test_set_status_allows_any_transition() -> None:
     batch.set_status(BatchStatus.PROCESSED)
     batch.set_status(BatchStatus.CREATING)
     assert batch.status is BatchStatus.CREATING
+
+
+def test_reconstitute_preserves_all_fields_including_updated() -> None:
+    # Rebuilding from stored fields restores `updated` as given, rather than
+    # resetting it to `created` the way the constructor's __post_init__ would.
+    batch = Batch.reconstitute(
+        user_id="u1",
+        name="b1",
+        id="fixed-id",
+        created=datetime(2026, 1, 1, tzinfo=UTC),
+        updated=LATER,
+        status=BatchStatus.PROCESSED,
+        error_message="boom",
+    )
+    assert batch.id == "fixed-id"
+    assert batch.user_id == "u1"
+    assert batch.name == "b1"
+    assert batch.created == datetime(2026, 1, 1, tzinfo=UTC)
+    assert batch.updated == LATER  # not reset to created
+    assert batch.status is BatchStatus.PROCESSED
+    assert batch.error_message == "boom"
+
+
+def test_copy_is_independent_and_preserves_updated() -> None:
+    original = Batch(user_id="u1", name="b1")
+    original.set_status(BatchStatus.CREATED)  # moves updated past created
+    copy = original.copy()
+    # Every field matches, including the distinct `updated`.
+    assert copy.id == original.id
+    assert copy.created == original.created
+    assert copy.updated == original.updated
+    assert copy.updated != copy.created
+    assert copy.status is original.status
+    # The copy is independent: mutating it does not touch the original.
+    copy.name = "mutated"
+    assert original.name == "b1"
