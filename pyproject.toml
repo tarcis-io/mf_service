@@ -11,7 +11,7 @@ requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Tarcisio Oliveira", email = "t@rcis.io" }]
-keywords = ["mzmine", "gnps", "metabolomics", "fastapi", "service"]
+keywords = ["mzmine", "gnps", "metabolomics", "service"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
@@ -35,7 +35,7 @@ dependencies = [
     "python-multipart>=0.0.34",
     "google-cloud-firestore>=2.34.2",
     "google-cloud-storage>=3.18.0",
-    "mf_engine @ git+https://github.com/tarcis-io/mf_engine.git@c47abb08ce094d5f1efa1f998bbb78c1e298a904",
+    "mf_engine @ git+https://github.com/tarcis-io/mf_engine.git@8e311dc6ee1f16d5df846d1046170ee838137b20",
 ]
 
 [project.optional-dependencies]
