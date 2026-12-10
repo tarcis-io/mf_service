@@ -2,16 +2,18 @@
 
 /process is not user-scoped. These exercise batch selection (explicit id vs the
 oldest 'created'), the 404/409 guards, and the background pipeline that flips the
-batch to 'processed' (or 'error') and uploads the annotations output.
+batch to 'processed' (or 'error') and uploads the results workbook.
 
-The route's background job runs the real pipeline, which imports
-``mf_engine.processors.annotation`` (and ``ANNOTATION_COLUMNS`` from the
-``mf_engine.processors`` package). We install fakes for those and override
-``get_annotation_processor`` with a fake processor, so no real engine is needed.
+The route's background job runs the real pipeline, which imports the annotation
+and abundance processors (and ``ANNOTATION_COLUMNS``) from ``mf_engine``. We
+install fakes for those and override ``get_annotation_processor`` /
+``get_abundance_processor`` with fake processors, so no real engine is needed.
+The produced ``results.xlsx`` is read back with ``openpyxl`` (a real dependency).
 """
 
 from __future__ import annotations
 
+import io
 import sys
 import types
 from collections.abc import Iterator
@@ -20,21 +22,30 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from openpyxl import load_workbook
 
 from conftest import USER
 from mf_service import create_app
 from mf_service.api.v1.process import _content_type_for, _run_pipeline_then_finish
 from mf_service.core.deps import (
+    get_abundance_processor,
     get_annotation_processor,
     get_batch_repository,
     get_batch_storage,
 )
 from mf_service.domain import Batch, BatchStatus
+from mf_service.processing import RESULTS_OUTPUT
 from mf_service.repository import BatchNotFoundError, InMemoryBatchRepository
 from mf_service.storage import InMemoryBatchStorage
 
-_ANNOTATION_COLUMNS = ("feature_id", "compound")
-_ANNOTATIONS = [{"feature_id": "1", "compound": "caffeine"}]
+_XLSX_CONTENT_TYPE = (
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+)
+
+_ANNOTATION_COLUMNS = ("Feature ID", "compound")
+_ANNOTATIONS = [{"Feature ID": "1", "compound": "caffeine"}]
+_SAMPLE_TYPES = ["blank", "sample"]
+_ABUNDANCES = [{"Feature ID": "1", "blank": 0.0, "sample": 200.0}]
 
 
 class _FakeResult:
@@ -55,29 +66,55 @@ class _FakeAnnotationProcessor:
 
 
 class _BoomProcessor:
-    """A processor that fails, to drive the pipeline into the error path."""
+    """An annotation processor that fails, to drive the pipeline's error path."""
 
     def process(self, annotation_input: _FakeAnnotationInput) -> _FakeResult:
         raise RuntimeError("engine exploded")
 
 
+class _FakeAbundanceResult:
+    def __init__(
+        self, abundances: list[dict[str, Any]], sample_types: list[str]
+    ) -> None:
+        self.abundances = abundances
+        self.sample_types = sample_types
+
+
+class _FakeAbundanceInput:
+    def __init__(self, feature_table: Any, metadata: Any) -> None:
+        self.feature_table = feature_table
+        self.metadata = metadata
+
+
+class _FakeAbundanceProcessor:
+    def process(self, abundance_input: _FakeAbundanceInput) -> _FakeAbundanceResult:
+        return _FakeAbundanceResult(_ABUNDANCES, _SAMPLE_TYPES)
+
+
 @pytest.fixture
 def fake_engine_module() -> Iterator[None]:
-    """Install fake ``mf_engine.processors`` modules (for the pipeline's import).
+    """Install fake ``mf_engine.processors`` modules (for the pipeline's imports).
 
     Mirrors the real engine's layout: ``ANNOTATION_COLUMNS`` on the
-    ``mf_engine.processors`` package, with ``AnnotationInput`` /
-    ``AnnotationProcessor`` in the ``mf_engine.processors.annotation`` submodule.
+    ``mf_engine.processors`` package, with the annotation pieces in the
+    ``annotation`` submodule and the abundance pieces in the ``abundance``
+    submodule.
     """
     annotation = types.ModuleType("mf_engine.processors.annotation")
     annotation.AnnotationInput = _FakeAnnotationInput  # type: ignore[attr-defined]
     annotation.AnnotationProcessor = (  # type: ignore[attr-defined]
         _FakeAnnotationProcessor
     )
+    abundance = types.ModuleType("mf_engine.processors.abundance")
+    abundance.AbundanceInput = _FakeAbundanceInput  # type: ignore[attr-defined]
+    abundance.AbundanceProcessor = (  # type: ignore[attr-defined]
+        _FakeAbundanceProcessor
+    )
     names = (
         "mf_engine",
         "mf_engine.processors",
         "mf_engine.processors.annotation",
+        "mf_engine.processors.abundance",
     )
     saved = {name: sys.modules.get(name) for name in names}
     eng = sys.modules.get("mf_engine") or types.ModuleType("mf_engine")
@@ -86,9 +123,11 @@ def fake_engine_module() -> Iterator[None]:
     )
     procs.ANNOTATION_COLUMNS = _ANNOTATION_COLUMNS  # type: ignore[attr-defined]
     procs.annotation = annotation  # type: ignore[attr-defined]
+    procs.abundance = abundance  # type: ignore[attr-defined]
     sys.modules["mf_engine"] = eng
     sys.modules["mf_engine.processors"] = procs
     sys.modules["mf_engine.processors.annotation"] = annotation
+    sys.modules["mf_engine.processors.abundance"] = abundance
     try:
         yield
     finally:
@@ -102,12 +141,16 @@ def fake_engine_module() -> Iterator[None]:
 def _make_client(
     repo: InMemoryBatchRepository,
     storage: InMemoryBatchStorage,
-    processor: Any,
+    annotation_processor: Any,
+    abundance_processor: Any = None,
 ) -> TestClient:
     app = create_app()
     app.dependency_overrides[get_batch_repository] = lambda: repo
     app.dependency_overrides[get_batch_storage] = lambda: storage
-    app.dependency_overrides[get_annotation_processor] = lambda: processor
+    app.dependency_overrides[get_annotation_processor] = lambda: annotation_processor
+    app.dependency_overrides[get_abundance_processor] = (
+        lambda: abundance_processor or _FakeAbundanceProcessor()
+    )
     return TestClient(app)
 
 
@@ -115,6 +158,21 @@ def _seed_inputs(storage: InMemoryBatchStorage, batch_id: str) -> None:
     storage.upload(batch_id, "mzmine_annotations.csv", b"feature_id\n1")
     storage.upload(batch_id, "gnps_feature_table_reformated.csv", b"feature_id\n1")
     storage.upload(batch_id, "gnps_merged_results.tsv", b"feature_id\n1")
+    storage.upload(
+        batch_id, "mzmine_metadata.csv", b"filename,ATTRIBUTE_Sample_Type\na,sample"
+    )
+
+
+def _run_job(
+    repo: InMemoryBatchRepository,
+    storage: InMemoryBatchStorage,
+    batch_id: str,
+    annotation_processor: Any,
+) -> None:
+    """Drive the background job directly with both processors."""
+    _run_pipeline_then_finish(
+        repo, storage, annotation_processor, _FakeAbundanceProcessor(), batch_id
+    )
 
 
 def _created_batch(
@@ -130,16 +188,18 @@ def _created_batch(
 @pytest.mark.parametrize(
     ("filename", "expected"),
     [
-        ("annotations.csv", "text/csv"),
-        ("results.tsv", "text/tab-separated-values"),
-        # No extension falls through to the CSV default.
-        ("README", "text/csv"),
+        # The real output today: an .xlsx workbook.
+        ("results.xlsx", _XLSX_CONTENT_TYPE),
+        ("table.csv", "text/csv"),
+        ("table.tsv", "text/tab-separated-values"),
+        # An unrecognised / missing extension falls back to octet-stream.
+        ("README", "application/octet-stream"),
     ],
 )
 def test_content_type_for_maps_extension(filename: str, expected: str) -> None:
-    # The .tsv branch is otherwise never exercised (today's pipeline only emits
-    # annotations.csv), and it's a ternary — invisible to the line-coverage gate
-    # — so pin both outcomes directly.
+    # These branches are otherwise not all exercised by the pipeline (which emits
+    # only results.xlsx), so pin each extension's mapping — and the fallback —
+    # directly.
     assert _content_type_for(filename) == expected
 
 
@@ -159,19 +219,32 @@ def test_process_explicit_id_returns_processing_then_processed(
     # The response is the batch at claim time: 'processing'.
     assert resp.json()["status"] == BatchStatus.PROCESSING.value
     # The background job has finished by the time the call returns: 'processed',
-    # and the annotations output is in storage — stored as text/csv (the
-    # content-type the job derives for the .csv output reaches storage).
+    # and the results workbook is in storage, stored with the xlsx content type.
     stored = repo.get(USER, batch.id)
     assert stored.status is BatchStatus.PROCESSED
-    files = storage.list_files(batch.id)
-    output = next(f for f in files if f.filename == "annotations.csv")
-    assert output.content_type == "text/csv"
+    output = next(
+        f for f in storage.list_files(batch.id) if f.filename == RESULTS_OUTPUT
+    )
+    assert output.content_type == _XLSX_CONTENT_TYPE
+
+
+def test_process_result_workbook_has_both_tabs(fake_engine_module: None) -> None:
+    # End to end: the stored results.xlsx carries the annotations and abundances
+    # tabs produced by the two engine processors.
+    repo, storage = InMemoryBatchRepository(), InMemoryBatchStorage()
+    batch = _created_batch(repo)
+    _seed_inputs(storage, batch.id)
+    client = _make_client(repo, storage, _FakeAnnotationProcessor())
+
+    client.post("/process", json={"batch_id": batch.id})
+
+    data = storage.download(batch.id, RESULTS_OUTPUT)
+    workbook = load_workbook(io.BytesIO(data))
+    assert workbook.sheetnames == ["annotations", "abundances"]
 
 
 def test_process_no_body_picks_oldest_created(fake_engine_module: None) -> None:
     repo, storage = InMemoryBatchRepository(), InMemoryBatchStorage()
-    from datetime import UTC, datetime, timedelta
-
     base = datetime(2026, 1, 1, tzinfo=UTC)
     older = repo.create(Batch(user_id="u1", name="older", created=base))
     newer = repo.create(
@@ -251,8 +324,8 @@ def test_process_pipeline_error_sets_error_status_and_message(
     stored = repo.get(USER, batch.id)
     assert stored.status is BatchStatus.ERROR
     assert "engine exploded" in (stored.error_message or "")
-    # No annotations output was written (the task raised before producing it).
-    assert "annotations.csv" not in storage.files_for(batch.id)
+    # No results workbook was written (the task raised before producing it).
+    assert RESULTS_OUTPUT not in storage.files_for(batch.id)
 
 
 # --- background job when the batch is deleted mid-run ------------------------
@@ -272,10 +345,10 @@ def test_background_job_success_path_cleans_up_if_batch_gone(
     # and the now-orphaned output is dropped (covers the success-path cleanup).
     repo, storage = InMemoryBatchRepository(), InMemoryBatchStorage()
     _seed_inputs(storage, "ghost")  # inputs exist so the pipeline can run
-    _run_pipeline_then_finish(repo, storage, _FakeAnnotationProcessor(), "ghost")
+    _run_job(repo, storage, "ghost", _FakeAnnotationProcessor())
     # No batch record exists to mark, and the output it wrote has been cleaned up
     # so nothing is left orphaned under a batch that no longer exists.
-    assert "annotations.csv" not in storage.files_for("ghost")
+    assert storage.files_for("ghost") == {}
     with pytest.raises(BatchNotFoundError):  # no such batch was ever marked
         repo.get(USER, "ghost")
 
@@ -369,4 +442,4 @@ def test_background_job_failure_path_is_noop_if_batch_gone(
     repo, storage = InMemoryBatchRepository(), InMemoryBatchStorage()
     _seed_inputs(storage, "ghost")
     # Must not raise even though both the pipeline and the error write fail.
-    _run_pipeline_then_finish(repo, storage, _BoomProcessor(), "ghost")
+    _run_job(repo, storage, "ghost", _BoomProcessor())

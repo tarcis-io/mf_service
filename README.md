@@ -237,9 +237,20 @@ shape as `GET /batches/{id}`). A background job then runs the processing
 watch the status move.
 
 The pipeline is an ordered list of tasks that will grow over time. Today it runs
-one task: `mf_engine`'s annotation processor over the batch's input tables,
-writing the per-feature result to storage as `annotations.csv` (listed and
-downloaded through the file endpoints above, alongside the inputs).
+two `mf_engine` processors over the batch's input tables and collects each
+result into one workbook, `results.xlsx`, with a tab per task:
+
+- **annotations** — the annotation processor (*what* each feature is): per-feature
+  identity, structure, library-match, and taxonomy fields.
+- **abundances** — the abundance processor (*how much* of each feature there is):
+  the feature table's per-sample peak areas collapsed into one value per sample
+  type, using the `filename → sample type` mapping in `mzmine_metadata.csv`. Both
+  processors canonicalise feature ids the same way, so the two tabs line up
+  one-to-one on `Feature ID`.
+
+`results.xlsx` is written to storage alongside the inputs, so it is listed and
+downloaded through the file endpoints above (its content type is the standard
+`…spreadsheetml.sheet`).
 
 ```bash
 # Process a specific batch

@@ -6,8 +6,8 @@ in the ``created`` status when none is given), flips it to ``processing``,
 returns it immediately, and runs the engine pipeline
 (:mod:`mf_service.processing`) in a background job that moves the batch to
 ``processed`` when the pipeline finishes — or to ``error`` with the failure text
-if any task raises. Produced files (today just ``annotations.csv``) are uploaded
-to the batch's storage folder.
+if any task raises. The produced ``results.xlsx`` (annotations + abundances
+tabs) is uploaded to the batch's storage folder.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Query, status
 
 from mf_service.core.config import Settings, get_settings
 from mf_service.core.deps import (
+    AbundanceProcessorDep,
     AnnotationProcessorDep,
     BatchRepositoryDep,
     BatchStorageDep,
@@ -31,6 +32,7 @@ from mf_service.schemas import BatchResponse, ProcessRequest
 from mf_service.storage import BatchStorage
 
 if TYPE_CHECKING:  # type-checker only; no runtime engine import
+    from mf_engine.processors.abundance import AbundanceProcessor
     from mf_engine.processors.annotation import AnnotationProcessor
 
 router = APIRouter(tags=["process"])
@@ -38,39 +40,50 @@ router = APIRouter(tags=["process"])
 __all__ = ["router"]
 
 
+# MIME type per produced-file extension. Today the pipeline emits one workbook
+# (results.xlsx); the other mappings keep the upload correct if a future task
+# adds a CSV/TSV output.
+_CONTENT_TYPES = {
+    ".xlsx": (
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    ),
+    ".tsv": "text/tab-separated-values",
+    ".csv": "text/csv",
+}
+_DEFAULT_CONTENT_TYPE = "application/octet-stream"
+
+
 def _content_type_for(filename: str) -> str:
-    """MIME type for a produced file from its extension (``.tsv`` → TSV, else CSV)."""
-    return (
-        "text/tab-separated-values"
-        if filename.endswith(".tsv")
-        else "text/csv"
-    )
+    """MIME type for a produced file from its extension.
+
+    Falls back to ``application/octet-stream`` for an unrecognised extension, so
+    an output is always uploaded with *some* content type rather than none.
+    """
+    _, _, extension = filename.rpartition(".")
+    return _CONTENT_TYPES.get(f".{extension}", _DEFAULT_CONTENT_TYPE)
 
 
 def _run_pipeline_then_finish(
     repo: BatchRepository,
     storage: BatchStorage,
-    processor: AnnotationProcessor,
+    annotation_processor: AnnotationProcessor,
+    abundance_processor: AbundanceProcessor,
     batch_id: str,
 ) -> None:
     """Background job: run the pipeline, upload outputs, then finish the batch.
 
-    Runs every pipeline task over the batch, uploads whatever files they
-    produced to ``<batch id>/<name>``, and moves the batch to ``processed``. Any
-    failure moves it to ``error`` with the exception text instead. Both outcomes
-    stamp ``updated``. Finalisation (and the batch-deleted-mid-run case) is
-    handled by :func:`~mf_service.core.jobs.finish_batch_job`.
-
-    The outputs are uploaded one by one before the batch is marked ``processed``.
-    With today's single output (``annotations.csv``) this is all-or-nothing; once
-    the pipeline produces several, a failure mid-upload would leave earlier
-    outputs stored while the batch moves to ``error`` — revisit (e.g. upload
-    atomically, or clean partial outputs on failure) when a task emits more than
-    one file.
+    Runs every pipeline task over the batch, uploads whatever files they produced
+    (today one ``results.xlsx`` with the annotations and abundances tabs) to
+    ``<batch id>/<name>``, and moves the batch to ``processed``. Any failure moves
+    it to ``error`` with the exception text instead. Both outcomes stamp
+    ``updated``. Finalisation (and the batch-deleted-mid-run case) is handled by
+    :func:`~mf_service.core.jobs.finish_batch_job`.
     """
 
     def _process() -> None:
-        outputs = run_pipeline(batch_id, storage, processor)
+        outputs = run_pipeline(
+            batch_id, storage, annotation_processor, abundance_processor
+        )
         for name, data in outputs.items():
             storage.upload(
                 batch_id, name, data, content_type=_content_type_for(name)
@@ -101,7 +114,8 @@ def _run_pipeline_then_finish(
 def process_batch(
     repo: BatchRepositoryDep,
     storage: BatchStorageDep,
-    processor: AnnotationProcessorDep,
+    annotation_processor: AnnotationProcessorDep,
+    abundance_processor: AbundanceProcessorDep,
     background: BackgroundTasks,
     body: ProcessRequest | None = None,
 ) -> BatchResponse:
@@ -126,7 +140,12 @@ def process_batch(
         batch = claimed
 
     background.add_task(
-        _run_pipeline_then_finish, repo, storage, processor, batch.id
+        _run_pipeline_then_finish,
+        repo,
+        storage,
+        annotation_processor,
+        abundance_processor,
+        batch.id,
     )
     return BatchResponse.from_domain(batch)
 

@@ -21,13 +21,17 @@ from typing import TYPE_CHECKING, Annotated
 from fastapi import Depends, Header, HTTPException, status
 
 from mf_service.core.config import Settings, get_settings
-from mf_service.core.engine import get_annotation_processor
+from mf_service.core.engine import (
+    get_abundance_processor,
+    get_annotation_processor,
+)
 from mf_service.repository import BatchRepository, FirestoreBatchRepository
 from mf_service.storage import BatchStorage, GCSBatchStorage
 
 if TYPE_CHECKING:  # type-checker only; no runtime GCP / engine imports
     from google.cloud.firestore import Client as FirestoreClient
     from google.cloud.storage import Client as StorageClient
+    from mf_engine.processors.abundance import AbundanceProcessor
     from mf_engine.processors.annotation import AnnotationProcessor
 
 
@@ -121,10 +125,14 @@ def get_batch_storage(
 BatchStorageDep = Annotated[BatchStorage, Depends(get_batch_storage)]
 
 
-# The annotation processor is built by the engine seam (core.engine); the alias
-# lets the /process route write `processor: AnnotationProcessorDep`.
+# The engine processors are built by the engine seam (core.engine); the aliases
+# let the /process route write `annotation_processor: AnnotationProcessorDep` and
+# `abundance_processor: AbundanceProcessorDep`.
 AnnotationProcessorDep = Annotated[
     "AnnotationProcessor", Depends(get_annotation_processor)
+]
+AbundanceProcessorDep = Annotated[
+    "AbundanceProcessor", Depends(get_abundance_processor)
 ]
 
 
@@ -136,4 +144,5 @@ __all__ = [
     "get_batch_storage",
     "BatchStorageDep",
     "AnnotationProcessorDep",
+    "AbundanceProcessorDep",
 ]

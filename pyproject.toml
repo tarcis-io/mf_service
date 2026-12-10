@@ -35,6 +35,10 @@ dependencies = [
     "python-multipart>=0.0.34",
     "google-cloud-firestore>=2.34.2",
     "google-cloud-storage>=3.18.0",
+    # The processing pipeline writes its results as an .xlsx workbook. mf_engine
+    # keeps openpyxl in an optional extra (it never writes files itself), so the
+    # service declares it directly as the one that does.
+    "openpyxl>=3.1.5",
     "mf_engine @ git+https://github.com/tarcis-io/mf_engine.git@8e311dc6ee1f16d5df846d1046170ee838137b20",
 ]
 
@@ -99,9 +103,9 @@ warn_unused_ignores = true
 warn_return_any = true
 no_implicit_optional = true
 
-# google-cloud-storage ships no type stubs or py.typed marker (unlike
-# google-cloud-firestore, which is typed), so mypy can't analyse it. Ignore the
-# missing import for that one module rather than globally.
+# google-cloud-storage and openpyxl ship no type stubs or py.typed marker
+# (unlike google-cloud-firestore, which is typed), so mypy can't analyse them.
+# Ignore the missing import for just those modules rather than globally.
 [[tool.mypy.overrides]]
-module = ["google.cloud.storage"]
+module = ["google.cloud.storage", "openpyxl"]
 ignore_missing_imports = true

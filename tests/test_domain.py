@@ -102,14 +102,20 @@ def test_reconstitute_preserves_all_fields_including_updated() -> None:
     assert batch.error_message == "boom"
 
 
-def test_copy_is_independent_and_preserves_updated() -> None:
+def test_copy_is_independent_and_preserves_updated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     original = Batch(user_id="u1", name="b1")
+    # Pin the clock so the status change stamps a distinct `updated` (back-to-back
+    # now() calls are otherwise usually equal to the microsecond), making the
+    # "updated survived the copy, not reset to created" check deterministic.
+    monkeypatch.setattr("mf_service.domain.batch._now", lambda: LATER)
     original.set_status(BatchStatus.CREATED)  # moves updated past created
     copy = original.copy()
     # Every field matches, including the distinct `updated`.
     assert copy.id == original.id
     assert copy.created == original.created
-    assert copy.updated == original.updated
+    assert copy.updated == original.updated == LATER
     assert copy.updated != copy.created
     assert copy.status is original.status
     # The copy is independent: mutating it does not touch the original.
