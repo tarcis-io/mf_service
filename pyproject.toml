@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,15 +8,15 @@ version = "0.1.0"
 description = "MassFlow service: a FastAPI service exposing the MassFlow engine over HTTP."
 readme = "README.md"
 requires-python = ">=3.11"
-license = { file = "LICENSE" }
-authors = [{ name = "MassFlow" }]
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Tarcisio Oliveira", email = "t@rcis.io" }]
 keywords = ["mzmine", "gnps", "metabolomics", "fastapi", "service"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Typing :: Typed",
     "Intended Audience :: Science/Research",
@@ -28,14 +28,14 @@ classifiers = [
 # Only the dependencies the current surface needs are listed; data-store and
 # other libraries are added alongside the endpoints that introduce them.
 dependencies = [
-    "fastapi>=0.165.2",
-    "uvicorn[standard]>=0.55.0",
+    "fastapi>=0.166.0",
+    "uvicorn[standard]>=0.56.0",
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.4",
     "python-multipart>=0.0.34",
     "google-cloud-firestore>=2.34.2",
-    "google-cloud-storage>=3.17.3",
-    "mf_engine @ git+https://github.com/tarcis-io/mf_engine.git@69562c3e8451a88c3b13ac10e8dd9fd38148914c",
+    "google-cloud-storage>=3.18.0",
+    "mf_engine @ git+https://github.com/tarcis-io/mf_engine.git@c47abb08ce094d5f1efa1f998bbb78c1e298a904",
 ]
 
 [project.optional-dependencies]
@@ -44,7 +44,7 @@ dev = [
     "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
     "httpx>=0.29.0",
-    "ruff>=0.17.6",
+    "ruff>=0.17.7",
     "mypy>=2.4.1",
 ]
 
