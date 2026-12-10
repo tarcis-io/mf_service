@@ -3,7 +3,7 @@
 A batch that has reached ``created`` (all input files uploaded) is processed by
 a **pipeline**: an ordered sequence of :class:`PipelineTask` steps sharing a
 mutable :class:`PipelineContext`. Today there is one task
-(:class:`GNPSAnnotationTask`), which runs :mod:`mf_engine`'s ``GNPSProcessor``
+(:class:`AnnotationTask`), which runs :mod:`mf_engine`'s ``AnnotationProcessor``
 over the batch's input files and records the annotation table as
 :data:`ANNOTATIONS_OUTPUT`. More tasks slot into :data:`DEFAULT_PIPELINE`
 without touching the route or the background job.
@@ -24,14 +24,14 @@ from typing import TYPE_CHECKING, Any, Protocol
 from mf_service.storage import BatchStorage
 
 if TYPE_CHECKING:  # type-checker only; no runtime engine import
-    from mf_engine.processors.gnps import GNPSProcessor
+    from mf_engine.processors.annotation import AnnotationProcessor
 
 #: The processing output, written under ``<batch id>/<name>`` so it lists and
 #: downloads through the same endpoints as the inputs.
 ANNOTATIONS_OUTPUT = "annotations.csv"
 
-# Input files the GNPS task reads, each feeding one GNPSInput field. (The other
-# two uploaded files are not inputs to this processor.)
+# Input files the annotation task reads, each feeding one AnnotationInput field.
+# (The other two uploaded files are not inputs to this processor.)
 _GNPS_ANNOTATIONS_FILE = "mzmine_annotations.csv"
 _GNPS_FEATURE_TABLE_FILE = "gnps_feature_table_reformated.csv"
 _GNPS_LIBRARY_FILE = "gnps_merged_results.tsv"
@@ -76,14 +76,14 @@ class PipelineContext:
     """State threaded through a pipeline run.
 
     ``batch_id`` scopes every storage access to the batch's folder. ``processor``
-    is the engine processor the GNPS task needs. ``outputs`` collects the files a
-    task produced (name -> bytes); the job uploads them once the pipeline
+    is the engine processor the annotation task needs. ``outputs`` collects the
+    files a task produced (name -> bytes); the job uploads them once the pipeline
     finishes, so a failure part-way writes nothing.
     """
 
     batch_id: str
     storage: BatchStorage
-    processor: GNPSProcessor
+    processor: AnnotationProcessor
     outputs: dict[str, bytes] = field(default_factory=dict)
 
 
@@ -94,18 +94,21 @@ class PipelineTask(Protocol):
         """Do the step's work, reading from and recording onto ``ctx``."""
 
 
-class GNPSAnnotationTask:
-    """Run the GNPS processor over a batch's inputs into an annotation table.
+class AnnotationTask:
+    """Run the annotation processor over a batch's inputs into an annotation table.
 
     Reads the three input tables the processor needs from storage, runs the
-    I/O-free ``GNPSProcessor``, and records the result as
+    I/O-free ``AnnotationProcessor``, and records the result as
     :data:`ANNOTATIONS_OUTPUT` on the context (the job uploads it).
     """
 
     def run(self, ctx: PipelineContext) -> None:
-        from mf_engine.processors.gnps import ANNOTATION_COLUMNS, GNPSInput
+        # ANNOTATION_COLUMNS is re-exported at the package level; the processor
+        # and its input live in the ``annotation`` submodule.
+        from mf_engine.processors import ANNOTATION_COLUMNS
+        from mf_engine.processors.annotation import AnnotationInput
 
-        gnps_input = GNPSInput(
+        annotation_input = AnnotationInput(
             annotations=_read_table(
                 ctx.storage.download(ctx.batch_id, _GNPS_ANNOTATIONS_FILE),
                 name=_GNPS_ANNOTATIONS_FILE,
@@ -120,7 +123,7 @@ class GNPSAnnotationTask:
                 delimiter="\t",
             ),
         )
-        result = ctx.processor.process(gnps_input)
+        result = ctx.processor.process(annotation_input)
         ctx.outputs[ANNOTATIONS_OUTPUT] = _write_csv(
             result.annotations, list(ANNOTATION_COLUMNS)
         )
@@ -128,13 +131,13 @@ class GNPSAnnotationTask:
 
 #: The pipeline, in run order. Appending a task here extends processing without
 #: changing the route or the background job.
-DEFAULT_PIPELINE: tuple[PipelineTask, ...] = (GNPSAnnotationTask(),)
+DEFAULT_PIPELINE: tuple[PipelineTask, ...] = (AnnotationTask(),)
 
 
 def run_pipeline(
     batch_id: str,
     storage: BatchStorage,
-    processor: GNPSProcessor,
+    processor: AnnotationProcessor,
     *,
     pipeline: tuple[PipelineTask, ...] = DEFAULT_PIPELINE,
 ) -> dict[str, bytes]:
@@ -157,7 +160,7 @@ __all__ = [
     "ANNOTATIONS_OUTPUT",
     "PipelineContext",
     "PipelineTask",
-    "GNPSAnnotationTask",
+    "AnnotationTask",
     "DEFAULT_PIPELINE",
     "run_pipeline",
 ]

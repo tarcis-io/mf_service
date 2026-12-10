@@ -5,8 +5,9 @@ oldest 'created'), the 404/409 guards, and the background pipeline that flips th
 batch to 'processed' (or 'error') and uploads the annotations output.
 
 The route's background job runs the real pipeline, which imports
-``mf_engine.processors.gnps``. We install a fake for that module and override
-``get_gnps_processor`` with a fake processor, so no real engine is needed.
+``mf_engine.processors.annotation`` (and ``ANNOTATION_COLUMNS`` from the
+``mf_engine.processors`` package). We install fakes for those and override
+``get_annotation_processor`` with a fake processor, so no real engine is needed.
 """
 
 from __future__ import annotations
@@ -24,9 +25,9 @@ from conftest import USER
 from mf_service import create_app
 from mf_service.api.v1.process import _run_pipeline_then_finish
 from mf_service.core.deps import (
+    get_annotation_processor,
     get_batch_repository,
     get_batch_storage,
-    get_gnps_processor,
 )
 from mf_service.domain import Batch, BatchStatus
 from mf_service.repository import BatchNotFoundError, InMemoryBatchRepository
@@ -41,42 +42,53 @@ class _FakeResult:
         self.annotations = annotations
 
 
-class _FakeGNPSInput:
+class _FakeAnnotationInput:
     def __init__(self, annotations: Any, feature_table: Any, library: Any) -> None:
         self.annotations = annotations
         self.feature_table = feature_table
         self.library = library
 
 
-class _FakeGNPSProcessor:
-    def process(self, gnps_input: _FakeGNPSInput) -> _FakeResult:
+class _FakeAnnotationProcessor:
+    def process(self, annotation_input: _FakeAnnotationInput) -> _FakeResult:
         return _FakeResult(_ANNOTATIONS)
 
 
 class _BoomProcessor:
     """A processor that fails, to drive the pipeline into the error path."""
 
-    def process(self, gnps_input: _FakeGNPSInput) -> _FakeResult:
+    def process(self, annotation_input: _FakeAnnotationInput) -> _FakeResult:
         raise RuntimeError("engine exploded")
 
 
 @pytest.fixture
-def fake_gnps_module() -> Iterator[None]:
-    """Install a fake ``mf_engine.processors.gnps`` (for the pipeline's import)."""
-    module = types.ModuleType("mf_engine.processors.gnps")
-    module.GNPSInput = _FakeGNPSInput  # type: ignore[attr-defined]
-    module.GNPSProcessor = _FakeGNPSProcessor  # type: ignore[attr-defined]
-    module.ANNOTATION_COLUMNS = _ANNOTATION_COLUMNS  # type: ignore[attr-defined]
-    names = ("mf_engine", "mf_engine.processors", "mf_engine.processors.gnps")
+def fake_engine_module() -> Iterator[None]:
+    """Install fake ``mf_engine.processors`` modules (for the pipeline's import).
+
+    Mirrors the real engine's layout: ``ANNOTATION_COLUMNS`` on the
+    ``mf_engine.processors`` package, with ``AnnotationInput`` /
+    ``AnnotationProcessor`` in the ``mf_engine.processors.annotation`` submodule.
+    """
+    annotation = types.ModuleType("mf_engine.processors.annotation")
+    annotation.AnnotationInput = _FakeAnnotationInput  # type: ignore[attr-defined]
+    annotation.AnnotationProcessor = (  # type: ignore[attr-defined]
+        _FakeAnnotationProcessor
+    )
+    names = (
+        "mf_engine",
+        "mf_engine.processors",
+        "mf_engine.processors.annotation",
+    )
     saved = {name: sys.modules.get(name) for name in names}
     eng = sys.modules.get("mf_engine") or types.ModuleType("mf_engine")
     procs = sys.modules.get("mf_engine.processors") or types.ModuleType(
         "mf_engine.processors"
     )
-    procs.gnps = module  # type: ignore[attr-defined]
+    procs.ANNOTATION_COLUMNS = _ANNOTATION_COLUMNS  # type: ignore[attr-defined]
+    procs.annotation = annotation  # type: ignore[attr-defined]
     sys.modules["mf_engine"] = eng
     sys.modules["mf_engine.processors"] = procs
-    sys.modules["mf_engine.processors.gnps"] = module
+    sys.modules["mf_engine.processors.annotation"] = annotation
     try:
         yield
     finally:
@@ -95,7 +107,7 @@ def _make_client(
     app = create_app()
     app.dependency_overrides[get_batch_repository] = lambda: repo
     app.dependency_overrides[get_batch_storage] = lambda: storage
-    app.dependency_overrides[get_gnps_processor] = lambda: processor
+    app.dependency_overrides[get_annotation_processor] = lambda: processor
     return TestClient(app)
 
 
@@ -116,12 +128,12 @@ def _created_batch(
 
 
 def test_process_explicit_id_returns_processing_then_processed(
-    fake_gnps_module: None,
+    fake_engine_module: None,
 ) -> None:
     repo, storage = InMemoryBatchRepository(), InMemoryBatchStorage()
     batch = _created_batch(repo)
     _seed_inputs(storage, batch.id)
-    client = _make_client(repo, storage, _FakeGNPSProcessor())
+    client = _make_client(repo, storage, _FakeAnnotationProcessor())
 
     resp = client.post("/process", json={"batch_id": batch.id})
     assert resp.status_code == 200
@@ -134,7 +146,7 @@ def test_process_explicit_id_returns_processing_then_processed(
     assert "annotations.csv" in storage.files_for(batch.id)
 
 
-def test_process_no_body_picks_oldest_created(fake_gnps_module: None) -> None:
+def test_process_no_body_picks_oldest_created(fake_engine_module: None) -> None:
     repo, storage = InMemoryBatchRepository(), InMemoryBatchStorage()
     from datetime import UTC, datetime, timedelta
 
@@ -146,7 +158,7 @@ def test_process_no_body_picks_oldest_created(fake_gnps_module: None) -> None:
     repo.update_status(older.id, BatchStatus.CREATED)
     repo.update_status(newer.id, BatchStatus.CREATED)
     _seed_inputs(storage, older.id)
-    client = _make_client(repo, storage, _FakeGNPSProcessor())
+    client = _make_client(repo, storage, _FakeAnnotationProcessor())
 
     # No body at all → oldest created batch is selected.
     resp = client.post("/process")
@@ -154,34 +166,34 @@ def test_process_no_body_picks_oldest_created(fake_gnps_module: None) -> None:
     assert resp.json()["id"] == older.id
 
 
-def test_process_empty_queue_is_404(fake_gnps_module: None) -> None:
+def test_process_empty_queue_is_404(fake_engine_module: None) -> None:
     repo, storage = InMemoryBatchRepository(), InMemoryBatchStorage()
     repo.create(Batch(user_id="u1", name="creating"))  # not 'created'
-    client = _make_client(repo, storage, _FakeGNPSProcessor())
+    client = _make_client(repo, storage, _FakeAnnotationProcessor())
     assert client.post("/process").status_code == 404
 
 
-def test_process_missing_id_is_404(fake_gnps_module: None) -> None:
+def test_process_missing_id_is_404(fake_engine_module: None) -> None:
     repo, storage = InMemoryBatchRepository(), InMemoryBatchStorage()
-    client = _make_client(repo, storage, _FakeGNPSProcessor())
+    client = _make_client(repo, storage, _FakeAnnotationProcessor())
     resp = client.post("/process", json={"batch_id": "nope"})
     assert resp.status_code == 404
 
 
-def test_process_non_created_status_is_409(fake_gnps_module: None) -> None:
+def test_process_non_created_status_is_409(fake_engine_module: None) -> None:
     repo, storage = InMemoryBatchRepository(), InMemoryBatchStorage()
     creating = repo.create(Batch(user_id="u1", name="fresh"))
-    client = _make_client(repo, storage, _FakeGNPSProcessor())
+    client = _make_client(repo, storage, _FakeAnnotationProcessor())
     resp = client.post("/process", json={"batch_id": creating.id})
     assert resp.status_code == 409
 
 
-def test_process_is_not_user_scoped(fake_gnps_module: None) -> None:
+def test_process_is_not_user_scoped(fake_engine_module: None) -> None:
     # No X-User-Id is sent, and the batch belongs to some other user.
     repo, storage = InMemoryBatchRepository(), InMemoryBatchStorage()
     batch = _created_batch(repo, user="someone-else")
     _seed_inputs(storage, batch.id)
-    client = _make_client(repo, storage, _FakeGNPSProcessor())
+    client = _make_client(repo, storage, _FakeAnnotationProcessor())
     resp = client.post("/process", json={"batch_id": batch.id})
     assert resp.status_code == 200
 
@@ -190,7 +202,7 @@ def test_process_is_not_user_scoped(fake_gnps_module: None) -> None:
 
 
 def test_process_pipeline_error_sets_error_status_and_message(
-    fake_gnps_module: None,
+    fake_engine_module: None,
 ) -> None:
     repo, storage = InMemoryBatchRepository(), InMemoryBatchStorage()
     batch = _created_batch(repo)
@@ -219,14 +231,14 @@ def test_process_pipeline_error_sets_error_status_and_message(
 
 
 def test_background_job_success_path_is_noop_if_batch_gone(
-    fake_gnps_module: None,
+    fake_engine_module: None,
 ) -> None:
     # Pipeline succeeds, but update_status(PROCESSED) on a missing batch raises
     # BatchNotFoundError — swallowed, nothing marked (covers the success-path
     # except).
     repo, storage = InMemoryBatchRepository(), InMemoryBatchStorage()
     _seed_inputs(storage, "ghost")  # inputs exist so the pipeline can run
-    _run_pipeline_then_finish(repo, storage, _FakeGNPSProcessor(), "ghost")
+    _run_pipeline_then_finish(repo, storage, _FakeAnnotationProcessor(), "ghost")
     # The output was produced and uploaded, but no batch record exists to mark.
     assert "annotations.csv" in storage.files_for("ghost")
     with pytest.raises(BatchNotFoundError):  # no such batch was ever marked
@@ -315,7 +327,7 @@ def test_timeouts_needs_no_user_header(
 
 
 def test_background_job_failure_path_is_noop_if_batch_gone(
-    fake_gnps_module: None,
+    fake_engine_module: None,
 ) -> None:
     # The task raises AND the batch is gone, so update_status(ERROR) also raises
     # BatchNotFoundError — swallowed (covers the failure-path inner except).

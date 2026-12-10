@@ -16,14 +16,14 @@ from typing import TYPE_CHECKING, Annotated
 from fastapi import Depends, Header, HTTPException, status
 
 from mf_service.core.config import Settings, get_settings
-from mf_service.core.engine import get_gnps_processor
+from mf_service.core.engine import get_annotation_processor
 from mf_service.repository import BatchRepository, FirestoreBatchRepository
 from mf_service.storage import BatchStorage, GCSBatchStorage
 
 if TYPE_CHECKING:  # type-checker only; no runtime GCP / engine imports
     from google.cloud.firestore import Client as FirestoreClient
     from google.cloud.storage import Client as StorageClient
-    from mf_engine.processors.gnps import GNPSProcessor
+    from mf_engine.processors.annotation import AnnotationProcessor
 
 
 def get_user_id(x_user_id: Annotated[str, Header()]) -> str:
@@ -120,10 +120,12 @@ def get_batch_storage(
 BatchStorageDep = Annotated[BatchStorage, Depends(get_batch_storage)]
 
 
-# The GNPS processor is built by the engine seam (core.engine); the alias lets
-# the /process route write `processor: GNPSProcessorDep`. Tests override
-# get_gnps_processor to supply a fake.
-GNPSProcessorDep = Annotated["GNPSProcessor", Depends(get_gnps_processor)]
+# The annotation processor is built by the engine seam (core.engine); the alias
+# lets the /process route write `processor: AnnotationProcessorDep`. Tests
+# override get_annotation_processor to supply a fake.
+AnnotationProcessorDep = Annotated[
+    "AnnotationProcessor", Depends(get_annotation_processor)
+]
 
 
 __all__ = [
@@ -133,5 +135,5 @@ __all__ = [
     "BatchRepositoryDep",
     "get_batch_storage",
     "BatchStorageDep",
-    "GNPSProcessorDep",
+    "AnnotationProcessorDep",
 ]

@@ -19,9 +19,9 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Query, status
 
 from mf_service.core.config import Settings, get_settings
 from mf_service.core.deps import (
+    AnnotationProcessorDep,
     BatchRepositoryDep,
     BatchStorageDep,
-    GNPSProcessorDep,
 )
 from mf_service.domain import BatchStatus
 from mf_service.processing import run_pipeline
@@ -30,7 +30,7 @@ from mf_service.schemas import BatchResponse, ProcessRequest
 from mf_service.storage import BatchStorage
 
 if TYPE_CHECKING:  # type-checker only; no runtime engine import
-    from mf_engine.processors.gnps import GNPSProcessor
+    from mf_engine.processors.annotation import AnnotationProcessor
 
 router = APIRouter(tags=["process"])
 
@@ -49,7 +49,7 @@ def _content_type_for(filename: str) -> str:
 def _run_pipeline_then_finish(
     repo: BatchRepository,
     storage: BatchStorage,
-    processor: GNPSProcessor,
+    processor: AnnotationProcessor,
     batch_id: str,
 ) -> None:
     """Background job: run the pipeline, upload outputs, then finish the batch.
@@ -94,7 +94,7 @@ def _run_pipeline_then_finish(
 def process_batch(
     repo: BatchRepositoryDep,
     storage: BatchStorageDep,
-    processor: GNPSProcessorDep,
+    processor: AnnotationProcessorDep,
     background: BackgroundTasks,
     body: ProcessRequest | None = None,
 ) -> BatchResponse:

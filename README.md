@@ -227,9 +227,9 @@ shape as `GET /batches/{id}`). A background job then runs the processing
 watch the status move.
 
 The pipeline is an ordered list of tasks that will grow over time. Today it runs
-one task: `mf_engine`'s GNPS processor over the batch's input tables, writing the
-per-feature result to storage as `annotations.csv` (listed and downloaded
-through the file endpoints above, alongside the inputs).
+one task: `mf_engine`'s annotation processor over the batch's input tables,
+writing the per-feature result to storage as `annotations.csv` (listed and
+downloaded through the file endpoints above, alongside the inputs).
 
 ```bash
 # Process a specific batch
@@ -370,7 +370,7 @@ mf_service/
 │       │   ├── __init__.py          # re-exports `__version__` (single source)
 │       │   ├── identity.py          # service name/description/version from metadata
 │       │   ├── config.py            # Settings (pydantic-settings)
-│       │   ├── engine.py            # mf_engine seam: version + GNPS processor (lazy)
+│       │   ├── engine.py            # mf_engine seam: version + annotation processor (lazy)
 │       │   └── deps.py              # Depends seams (X-User-Id, repo, storage, processor)
 │       ├── domain/                  # storage-agnostic entities (no framework deps)
 │       │   ├── __init__.py
@@ -385,7 +385,7 @@ mf_service/
 │       │   └── gcs.py               # Cloud Storage-backed BatchStorage (the default)
 │       ├── processing/              # the batch processing pipeline (engine work)
 │       │   ├── __init__.py
-│       │   └── pipeline.py          # PipelineTask + GNPSAnnotationTask + run_pipeline
+│       │   └── pipeline.py          # PipelineTask + AnnotationTask + run_pipeline
 │       ├── schemas/                 # request/response models (API contracts)
 │       │   ├── __init__.py
 │       │   ├── version.py           # VersionResponse

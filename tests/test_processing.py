@@ -1,9 +1,10 @@
 """Tests for the processing pipeline.
 
-The GNPS task imports ``GNPSInput``, ``GNPSProcessor`` and ``ANNOTATION_COLUMNS``
-lazily from ``mf_engine.processors.gnps``. The ``fake_gnps`` fixture installs a
-minimal stand-in for that module (and a fake processor that echoes a fixed
-annotation table), so the pipeline runs end to end without the real engine.
+The annotation task imports ``AnnotationInput`` and ``AnnotationProcessor``
+lazily from ``mf_engine.processors.annotation``, and ``ANNOTATION_COLUMNS`` from
+the ``mf_engine.processors`` package. The ``fake_engine`` fixture installs
+minimal stand-ins for both (and a fake processor that echoes a fixed annotation
+table), so the pipeline runs end to end without the real engine.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ import pytest
 
 from mf_service.processing import (
     ANNOTATIONS_OUTPUT,
-    GNPSAnnotationTask,
+    AnnotationTask,
     run_pipeline,
 )
 from mf_service.storage import InMemoryBatchStorage
@@ -37,7 +38,7 @@ class _FakeResult:
         self.annotations = annotations
 
 
-class _FakeGNPSInput:
+class _FakeAnnotationInput:
     def __init__(
         self,
         annotations: list[dict[str, Any]],
@@ -49,34 +50,45 @@ class _FakeGNPSInput:
         self.library = library
 
 
-class _FakeGNPSProcessor:
+class _FakeAnnotationProcessor:
     """Echoes a fixed annotation table and records the input it received."""
 
     def __init__(self) -> None:
-        self.received: _FakeGNPSInput | None = None
+        self.received: _FakeAnnotationInput | None = None
 
-    def process(self, gnps_input: _FakeGNPSInput) -> _FakeResult:
-        self.received = gnps_input
+    def process(self, annotation_input: _FakeAnnotationInput) -> _FakeResult:
+        self.received = annotation_input
         return _FakeResult(_FAKE_ANNOTATIONS)
 
 
 @pytest.fixture
-def fake_gnps() -> Iterator[None]:
-    """Install a fake ``mf_engine.processors.gnps`` module for the test."""
-    module = types.ModuleType("mf_engine.processors.gnps")
-    module.GNPSInput = _FakeGNPSInput  # type: ignore[attr-defined]
-    module.GNPSProcessor = _FakeGNPSProcessor  # type: ignore[attr-defined]
-    module.ANNOTATION_COLUMNS = _FAKE_COLUMNS  # type: ignore[attr-defined]
-    names = ("mf_engine", "mf_engine.processors", "mf_engine.processors.gnps")
+def fake_engine() -> Iterator[None]:
+    """Install fake ``mf_engine.processors`` modules for the test.
+
+    Mirrors the real engine's layout: ``ANNOTATION_COLUMNS`` on the
+    ``mf_engine.processors`` package, with ``AnnotationInput`` /
+    ``AnnotationProcessor`` in the ``mf_engine.processors.annotation`` submodule.
+    """
+    annotation = types.ModuleType("mf_engine.processors.annotation")
+    annotation.AnnotationInput = _FakeAnnotationInput  # type: ignore[attr-defined]
+    annotation.AnnotationProcessor = (  # type: ignore[attr-defined]
+        _FakeAnnotationProcessor
+    )
+    names = (
+        "mf_engine",
+        "mf_engine.processors",
+        "mf_engine.processors.annotation",
+    )
     saved = {name: sys.modules.get(name) for name in names}
     mf_engine = sys.modules.get("mf_engine") or types.ModuleType("mf_engine")
     processors = sys.modules.get("mf_engine.processors") or types.ModuleType(
         "mf_engine.processors"
     )
-    processors.gnps = module  # type: ignore[attr-defined]
+    processors.ANNOTATION_COLUMNS = _FAKE_COLUMNS  # type: ignore[attr-defined]
+    processors.annotation = annotation  # type: ignore[attr-defined]
     sys.modules["mf_engine"] = mf_engine
     sys.modules["mf_engine.processors"] = processors
-    sys.modules["mf_engine.processors.gnps"] = module
+    sys.modules["mf_engine.processors.annotation"] = annotation
     try:
         yield
     finally:
@@ -88,7 +100,7 @@ def fake_gnps() -> Iterator[None]:
 
 
 def _seed_inputs(storage: InMemoryBatchStorage, batch_id: str) -> None:
-    """Upload the three input files the GNPS task reads."""
+    """Upload the three input files the annotation task reads."""
     storage.upload(
         batch_id, "mzmine_annotations.csv", b"feature_id\n1", content_type="text/csv"
     )
@@ -106,10 +118,10 @@ def _seed_inputs(storage: InMemoryBatchStorage, batch_id: str) -> None:
     )
 
 
-def test_run_pipeline_produces_annotations_csv(fake_gnps: None) -> None:
+def test_run_pipeline_produces_annotations_csv(fake_engine: None) -> None:
     storage = InMemoryBatchStorage()
     _seed_inputs(storage, "b1")
-    processor = _FakeGNPSProcessor()
+    processor = _FakeAnnotationProcessor()
 
     outputs = run_pipeline("b1", storage, processor)
 
@@ -122,18 +134,18 @@ def test_run_pipeline_produces_annotations_csv(fake_gnps: None) -> None:
     assert list(rows[0].keys()) == list(_FAKE_COLUMNS)
 
 
-def test_run_pipeline_reads_library_as_tsv(fake_gnps: None) -> None:
+def test_run_pipeline_reads_library_as_tsv(fake_engine: None) -> None:
     # The library input is tab-separated; confirm the task parsed it with a tab
     # delimiter (one record with the expected columns), not as CSV.
     storage = InMemoryBatchStorage()
     _seed_inputs(storage, "b1")
-    processor = _FakeGNPSProcessor()
+    processor = _FakeAnnotationProcessor()
     run_pipeline("b1", storage, processor)
     assert processor.received is not None
     assert processor.received.library == [{"feature_id": "1", "x": "y"}]
 
 
-def test_run_pipeline_rejects_non_utf8_input(fake_gnps: None) -> None:
+def test_run_pipeline_rejects_non_utf8_input(fake_engine: None) -> None:
     # A non-UTF-8 input file fails with a clear ValueError naming the file,
     # rather than a raw UnicodeDecodeError. 0xFF is not valid UTF-8.
     storage = InMemoryBatchStorage()
@@ -141,20 +153,20 @@ def test_run_pipeline_rejects_non_utf8_input(fake_gnps: None) -> None:
     storage.upload("b1", "mzmine_annotations.csv", b"\xff\xfe bad bytes")
 
     with pytest.raises(ValueError, match="mzmine_annotations.csv"):
-        run_pipeline("b1", storage, _FakeGNPSProcessor())
+        run_pipeline("b1", storage, _FakeAnnotationProcessor())
 
 
-def test_run_pipeline_tolerates_utf8_bom(fake_gnps: None) -> None:
+def test_run_pipeline_tolerates_utf8_bom(fake_engine: None) -> None:
     # A leading UTF-8 BOM (common from spreadsheet exports) is stripped, not
     # treated as part of the first column name.
     storage = InMemoryBatchStorage()
     _seed_inputs(storage, "b1")
     storage.upload("b1", "mzmine_annotations.csv", b"\xef\xbb\xbffeature_id\n1")
 
-    run_pipeline("b1", storage, _FakeGNPSProcessor())  # must not raise
+    run_pipeline("b1", storage, _FakeAnnotationProcessor())  # must not raise
 
 
-def test_gnps_task_is_a_pipeline_task(fake_gnps: None) -> None:
+def test_annotation_task_is_a_pipeline_task(fake_engine: None) -> None:
     # The default task reads/writes only through the context; a direct run over
     # a seeded context records the output on it.
     from mf_service.processing import PipelineContext
@@ -162,7 +174,7 @@ def test_gnps_task_is_a_pipeline_task(fake_gnps: None) -> None:
     storage = InMemoryBatchStorage()
     _seed_inputs(storage, "b1")
     ctx = PipelineContext(
-        batch_id="b1", storage=storage, processor=_FakeGNPSProcessor()
+        batch_id="b1", storage=storage, processor=_FakeAnnotationProcessor()
     )
-    GNPSAnnotationTask().run(ctx)
+    AnnotationTask().run(ctx)
     assert ANNOTATIONS_OUTPUT in ctx.outputs
