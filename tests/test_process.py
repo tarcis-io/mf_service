@@ -23,7 +23,7 @@ from fastapi.testclient import TestClient
 
 from conftest import USER
 from mf_service import create_app
-from mf_service.api.v1.process import _run_pipeline_then_finish
+from mf_service.api.v1.process import _content_type_for, _run_pipeline_then_finish
 from mf_service.core.deps import (
     get_annotation_processor,
     get_batch_repository,
@@ -124,6 +124,25 @@ def _created_batch(
     return repo.update_status(batch.id, BatchStatus.CREATED)
 
 
+# --- output content-type mapping (unit) --------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("filename", "expected"),
+    [
+        ("annotations.csv", "text/csv"),
+        ("results.tsv", "text/tab-separated-values"),
+        # No extension falls through to the CSV default.
+        ("README", "text/csv"),
+    ],
+)
+def test_content_type_for_maps_extension(filename: str, expected: str) -> None:
+    # The .tsv branch is otherwise never exercised (today's pipeline only emits
+    # annotations.csv), and it's a ternary — invisible to the line-coverage gate
+    # — so pin both outcomes directly.
+    assert _content_type_for(filename) == expected
+
+
 # --- selection ---------------------------------------------------------------
 
 
@@ -140,10 +159,13 @@ def test_process_explicit_id_returns_processing_then_processed(
     # The response is the batch at claim time: 'processing'.
     assert resp.json()["status"] == BatchStatus.PROCESSING.value
     # The background job has finished by the time the call returns: 'processed',
-    # and the annotations output is in storage.
+    # and the annotations output is in storage — stored as text/csv (the
+    # content-type the job derives for the .csv output reaches storage).
     stored = repo.get(USER, batch.id)
     assert stored.status is BatchStatus.PROCESSED
-    assert "annotations.csv" in storage.files_for(batch.id)
+    files = storage.list_files(batch.id)
+    output = next(f for f in files if f.filename == "annotations.csv")
+    assert output.content_type == "text/csv"
 
 
 def test_process_no_body_picks_oldest_created(fake_engine_module: None) -> None:
@@ -185,6 +207,18 @@ def test_process_non_created_status_is_409(fake_engine_module: None) -> None:
     creating = repo.create(Batch(user_id="u1", name="fresh"))
     client = _make_client(repo, storage, _FakeAnnotationProcessor())
     resp = client.post("/process", json={"batch_id": creating.id})
+    assert resp.status_code == 409
+
+
+def test_process_already_processed_batch_is_409(fake_engine_module: None) -> None:
+    # The "can't re-run" case, asserted end to end: a batch already in a terminal
+    # status (processed) is not 'created', so re-submitting it to /process is a
+    # 409 rather than kicking off a second run.
+    repo, storage = InMemoryBatchRepository(), InMemoryBatchStorage()
+    batch = repo.create(Batch(user_id="u1", name="done"))
+    repo.update_status(batch.id, BatchStatus.PROCESSED)
+    client = _make_client(repo, storage, _FakeAnnotationProcessor())
+    resp = client.post("/process", json={"batch_id": batch.id})
     assert resp.status_code == 409
 
 

@@ -111,6 +111,11 @@ class _Blob:
     # Metadata the list path reads (populated on upload).
     @property
     def size(self) -> int | None:
+        # The real client leaves `size` as None until the blob's metadata is
+        # loaded; mirror that for paths marked unsized, so the repo's `size or 0`
+        # guard against a missing size can be exercised.
+        if self.name in self._client._unsized:
+            return None
         data = self._client._store.get(self.name)
         return None if data is None else len(data)
 
@@ -156,6 +161,7 @@ class _FakeStorageClient:
         self._store: dict[str, bytes] = {}
         self._ctype: dict[str, str] = {}
         self._updated: dict[str, Any] = {}
+        self._unsized: set[str] = set()  # paths whose blob.size reads as None
 
     def bucket(self, name: str) -> _Bucket:
         return _Bucket(self, name)
@@ -244,6 +250,25 @@ def test_gcs_list_files_strips_prefix_and_carries_metadata(
     assert files[0].size == 5
     assert files[0].content_type == "text/csv"
     assert files[0].updated == "2026-01-15T09:30:05Z"
+
+
+def test_gcs_list_files_defaults_content_type_when_absent(
+    gcs: GCSBatchStorage,
+) -> None:
+    # A blob with no content_type (the fake leaves it unset when none is passed)
+    # falls back to octet-stream — the `blob.content_type or ...` guard.
+    gcs.upload("b1", "a.bin", b"x")  # no content_type
+    files = gcs.list_files("b1")
+    assert files[0].content_type == "application/octet-stream"
+
+
+def test_gcs_list_files_defaults_size_when_unknown(gcs: GCSBatchStorage) -> None:
+    # The real client can report `blob.size` as None (metadata not loaded); the
+    # repo guards that with `size or 0`. Mark the blob unsized to exercise it.
+    gcs.upload("b1", "a.csv", b"hello", content_type="text/csv")
+    gcs._client._unsized.add("b1/a.csv")  # type: ignore[attr-defined]
+    files = gcs.list_files("b1")
+    assert files[0].size == 0
 
 
 def test_gcs_list_files_empty_for_unknown_batch(gcs: GCSBatchStorage) -> None:
