@@ -187,8 +187,8 @@ def test_create_with_empty_name_is_422(batch_client: TestClient) -> None:
 
 
 def test_create_file_over_limit_is_413(batch_client: TestClient) -> None:
-    # One file just over the configured 10 MiB default → 413 Payload Too Large.
-    oversize = b"x" * (10 * 1024 * 1024 + 1)
+    # One file just over the configured 32 MiB default → 413 Payload Too Large.
+    oversize = b"x" * (32 * 1024 * 1024 + 1)
     resp = batch_client.post(
         "/batches",
         data={"name": "b1"},

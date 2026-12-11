@@ -133,7 +133,7 @@ rejected with `422`.
 
 `POST /batches` is a `multipart/form-data` request with a `name` field and one
 part per required file, each keyed by its filename and at most
-`MF_SERVICE_MAX_UPLOAD_BYTES` (10 MiB by default — a larger file is rejected with
+`MF_SERVICE_MAX_UPLOAD_BYTES` (32 MiB by default — a larger file is rejected with
 `413`). The five required files are:
 
 ```
@@ -336,7 +336,7 @@ directly. See `.env.example` for the available variables.
 | `MF_SERVICE_FIRESTORE_DATABASE`         | `(default)`     | Firestore database to use; set a name for a named one.        |
 | `MF_SERVICE_BATCHES_COLLECTION`         | `batches`       | Firestore collection batches are stored in.                   |
 | `MF_SERVICE_STORAGE_BUCKET`             | `batches`       | Cloud Storage bucket for uploaded batch files.                |
-| `MF_SERVICE_MAX_UPLOAD_BYTES`           | `10485760`      | Max bytes per uploaded file (10 MiB); larger → `413`.         |
+| `MF_SERVICE_MAX_UPLOAD_BYTES`           | `33554432`      | Max bytes per uploaded file (32 MiB); larger → `413`.         |
 | `MF_SERVICE_PROCESSING_TIMEOUT_SECONDS` | `3600`          | Age (s) after which a stuck in-progress batch is timed out.   |
 
 The reported `version` is **not** configurable: it is always read from the

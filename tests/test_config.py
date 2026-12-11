@@ -57,7 +57,7 @@ def test_firestore_overrides_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_storage_defaults() -> None:
     settings = Settings()
     assert settings.storage_bucket == "batches"
-    assert settings.max_upload_bytes == 10 * 1024 * 1024
+    assert settings.max_upload_bytes == 32 * 1024 * 1024
 
 
 def test_storage_overrides_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
