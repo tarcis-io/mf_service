@@ -56,16 +56,17 @@ precisely so it honours Cloud Run's `PORT`. Deploy with:
 gcloud run deploy mf-service --source .
 ```
 
-**Background jobs and CPU allocation.** The upload and processing jobs run
-in-process (FastAPI `BackgroundTasks`), i.e. after the response is sent. Under
-Cloud Run's default request-based CPU allocation, CPU is throttled to near-zero
-once a response is returned, so an in-process background job can stall until the
-next request arrives — leaving a batch wedged in `creating`/`processing`. Deploy
-with **CPU always allocated** (`gcloud run deploy ... --no-cpu-throttling`) so
-these jobs run to completion. The `POST /process/timeouts` sweep
+**Background jobs and CPU allocation.** The processing job runs in-process
+(FastAPI `BackgroundTasks`), i.e. after the response is sent. Under Cloud Run's
+default request-based CPU allocation, CPU is throttled to near-zero once a
+response is returned, so an in-process background job can stall until the next
+request arrives — leaving a batch wedged in `processing`. Deploy with **CPU
+always allocated** (`gcloud run deploy ... --no-cpu-throttling`) so the job runs
+to completion. The `POST /process/timeouts` sweep
 ([below](#timing-out-stuck-batches)) is the backstop for jobs that still don't
-finish (e.g. the instance is torn down mid-job), not a substitute for allocating
-the CPU to run them.
+finish (e.g. the instance is torn down mid-job) — and for a batch left in
+`creating` because its client never confirmed its uploads — not a substitute for
+allocating the CPU to run them.
 
 ## Endpoints
 
@@ -116,25 +117,31 @@ through this API — all other fields are server-managed. Request bodies are
 strict: an unknown field (including an attempt to set a server-managed one) is
 rejected with `422`.
 
-| Method & path                        | Body                 | Description                                                                                          |
-| ------------------------------------ | -------------------- | ---------------------------------------------------------------------------------------------------- |
-| `POST /batches`                      | `multipart/form-data`| Create a batch from its file uploads (see below). `409` if name taken, `413` if a file is too large. |
-| `GET /batches`                       | —                    | List the caller's batches, newest first.                                                             |
-| `GET /batches/{id}`                  | —                    | Fetch one batch. `404` if absent.                                                                    |
-| `GET /batches/{id}/files`            | —                    | List the batch's stored files. `404` if the batch is absent.                                         |
-| `GET /batches/{id}/files/{filename}` | —                    | Download one stored file. `404` if the batch or file is absent.                                      |
-| `GET /batches/{id}/files/archive`    | —                    | Download all stored files as one zip. `404` if the batch is absent.                                  |
-| `PATCH /batches/{id}`                | `{ "name" }`         | Rename. `404` if absent, `409` on duplicate name.                                                    |
-| `DELETE /batches/{id}`               | —                    | Delete the batch and its stored files. `404` if absent.                                              |
-| `POST /process`                      | `{ "batch_id"? }`    | Start processing a batch (see below). No `X-User-Id`. `404`/`409` per the rules below.               |
-| `POST /process/timeouts`             | —                    | Time out batches stuck in-progress (see below). No `X-User-Id`. `?older_than_seconds=` optional.     |
+| Method & path                        | Body              | Description                                                                                      |
+| ------------------------------------ | ----------------- | ------------------------------------------------------------------------------------------------ |
+| `POST /batches`                      | `{ "name" }`      | Create a batch; returns it plus signed upload URLs (see below). `409` if name taken.             |
+| `POST /batches/{id}/complete`        | —                 | Confirm the uploads are done; moves the batch to `created` (see below). `404`/`409` per below.   |
+| `GET /batches`                       | —                 | List the caller's batches, newest first.                                                         |
+| `GET /batches/{id}`                  | —                 | Fetch one batch. `404` if absent.                                                                |
+| `GET /batches/{id}/files`            | —                 | List the batch's stored files. `404` if the batch is absent.                                     |
+| `GET /batches/{id}/files/{filename}` | —                 | Download one stored file. `404` if the batch or file is absent.                                  |
+| `GET /batches/{id}/files/archive`    | —                 | Download all stored files as one zip. `404` if the batch is absent.                              |
+| `PATCH /batches/{id}`                | `{ "name" }`      | Rename. `404` if absent, `409` on duplicate name.                                                |
+| `DELETE /batches/{id}`               | —                 | Delete the batch and its stored files. `404` if absent.                                          |
+| `POST /process`                      | `{ "batch_id"? }` | Start processing a batch (see below). No `X-User-Id`. `404`/`409` per the rules below.           |
+| `POST /process/timeouts`             | —                 | Time out batches stuck in-progress (see below). No `X-User-Id`. `?older_than_seconds=` optional. |
 
-### Creating a batch (file upload)
+### Creating a batch (signed-URL upload)
 
-`POST /batches` is a `multipart/form-data` request with a `name` field and one
-part per required file, each keyed by its filename and at most
-`MF_SERVICE_MAX_UPLOAD_BYTES` (32 MiB by default — a larger file is rejected with
-`413`). The five required files are:
+Creating a batch is a three-step flow: the client asks the service to create the
+batch, uploads the files **directly** to Cloud Storage using the signed URLs it
+gets back, then tells the service the uploads are done. The file bytes never pass
+through this service.
+
+**1. Create the batch.** `POST /batches` takes a JSON `name` and returns the new
+batch (status `creating`) together with one short-lived signed upload URL per
+required file. `409` if the name is already taken for this user. The five
+required files are:
 
 ```
 mzmine_annotations.csv
@@ -144,40 +151,60 @@ gnps_feature_table_reformated.csv
 gnps_merged_results.tsv
 ```
 
-A missing part is a `422`. The batch is persisted and returned immediately with
-status `creating`; the files are then uploaded to Cloud Storage in a background
-job that flips the batch to `created` once all five are stored, or to `error`
-(with `error_message` set) if an upload fails. Both transitions update
-`updated`. Poll `GET /batches/{id}` to observe the status move.
-
 ```bash
-# Create a batch (one -F per file; the field name is the filename)
 curl -X POST http://localhost:8000/batches \
   -H "X-User-Id: user-123" \
-  -F "name=Spring run 2026" \
-  -F "mzmine_annotations.csv=@mzmine_annotations.csv" \
-  -F "mzmine_full_feature_table.csv=@mzmine_full_feature_table.csv" \
-  -F "mzmine_metadata.csv=@mzmine_metadata.csv" \
-  -F "gnps_feature_table_reformated.csv=@gnps_feature_table_reformated.csv" \
-  -F "gnps_merged_results.tsv=@gnps_merged_results.tsv"
+  -H "Content-Type: application/json" \
+  -d '{"name": "Spring run 2026"}'
 ```
 
 ```json
-// 201 response (status is 'creating'; the upload completes in the background)
+// 201 response: the batch (status 'creating') plus one upload URL per file
 {
-  "id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
-  "user_id": "user-123",
-  "name": "Spring run 2026",
-  "created": "2026-01-15T09:30:00Z",
-  "updated": "2026-01-15T09:30:00Z",
-  "status": "creating",
-  "error_message": null
+  "batch": {
+    "id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+    "user_id": "user-123",
+    "name": "Spring run 2026",
+    "created": "2026-01-15T09:30:00Z",
+    "updated": "2026-01-15T09:30:00Z",
+    "status": "creating",
+    "error_message": null
+  },
+  "upload_urls": {
+    "mzmine_annotations.csv": "https://storage.googleapis.com/...",
+    "mzmine_full_feature_table.csv": "https://storage.googleapis.com/...",
+    "mzmine_metadata.csv": "https://storage.googleapis.com/...",
+    "gnps_feature_table_reformated.csv": "https://storage.googleapis.com/...",
+    "gnps_merged_results.tsv": "https://storage.googleapis.com/..."
+  }
 }
+```
+
+**2. Upload each file.** `PUT` each file's bytes to its URL. Each URL authorises
+writing only its own object and expires after a short window (15 minutes), so
+upload promptly; create a fresh batch if they lapse.
+
+```bash
+# Use the matching URL from upload_urls (shown abbreviated here).
+curl -X PUT -T mzmine_annotations.csv "https://storage.googleapis.com/..."
+```
+
+**3. Confirm.** Once every file is uploaded, `POST /batches/{id}/complete` moves
+the batch to `created` (its `updated` is stamped). The service checks that all
+five files are present and returns `409` listing any still missing, so a partial
+upload can't be marked ready; `404` if the batch is absent or another user's, and
+`409` if it is not in `creating` (e.g. already completed). A batch left
+unconfirmed stays `creating` and is eventually swept to `error` by the
+[timeout sweep](#timing-out-stuck-batches).
+
+```bash
+curl -X POST http://localhost:8000/batches/3f2504e0-.../complete \
+  -H "X-User-Id: user-123"
 ```
 
 ### Listing and downloading files
 
-Once a batch's upload has completed, its files can be listed, fetched one at a
+Once a batch's files have been uploaded, they can be listed, fetched one at a
 time, or downloaded together as a zip. All three routes require `X-User-Id` and
 resolve the batch by `(user_id, id)` first, so a missing batch — or one owned by
 another user — is a `404`.
@@ -377,8 +404,19 @@ batch: `<bucket>/<batch id>/<filename>`. The bucket is configurable
 one Firestore uses. This sits behind the `mf_service.storage.BatchStorage`
 interface (`GCSBatchStorage` is the default; an in-memory implementation backs
 the tests), so the routes don't know the backend. Deleting a batch removes its
-whole folder; a failed upload leaves whatever was written in place until the
+whole folder; an incomplete upload leaves whatever was written in place until the
 batch is deleted.
+
+Clients upload directly to the bucket through **V4 signed URLs** the create
+endpoint mints (one per required file). On Cloud Run the service's Application
+Default Credentials have no private key, so signing calls the IAM
+[`signBlob`](https://cloud.google.com/iam/docs/reference/credentials/rest/v1/projects.serviceAccounts/signBlob)
+API: the runtime service account needs the **Service Account Token Creator** role
+(`roles/iam.serviceAccountTokenCreator`) **on itself**, and the IAM Service
+Account Credentials API must be enabled. Locally, a service-account key file
+(`GOOGLE_APPLICATION_CREDENTIALS`) signs directly with no extra role. Browser
+clients `PUT`ting from another origin need a CORS policy on the bucket that allows
+`PUT`.
 
 ## Configuration
 
@@ -397,7 +435,6 @@ directly. See `.env.example` for the available variables.
 | `MF_SERVICE_FIRESTORE_DATABASE`         | `(default)`     | Firestore database to use; set a name for a named one.        |
 | `MF_SERVICE_BATCHES_COLLECTION`         | `batches`       | Firestore collection batches are stored in.                   |
 | `MF_SERVICE_STORAGE_BUCKET`             | `batches`       | Cloud Storage bucket for uploaded batch files.                |
-| `MF_SERVICE_MAX_UPLOAD_BYTES`           | `33554432`      | Max bytes per uploaded file (32 MiB); larger → `413`.         |
 | `MF_SERVICE_PROCESSING_TIMEOUT_SECONDS` | `3600`          | Age (s) after which a stuck in-progress batch is timed out.   |
 
 The reported `version` is **not** configurable: it is always read from the

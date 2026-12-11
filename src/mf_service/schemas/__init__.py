@@ -9,6 +9,8 @@ One module per resource keeps the contracts easy to find as the surface grows.
 from __future__ import annotations
 
 from mf_service.schemas.batch import (
+    BatchCreatedResponse,
+    BatchCreateRequest,
     BatchFileResponse,
     BatchResponse,
     BatchUpdateRequest,
@@ -18,6 +20,8 @@ from mf_service.schemas.version import VersionResponse
 
 __all__ = [
     "VersionResponse",
+    "BatchCreateRequest",
+    "BatchCreatedResponse",
     "BatchUpdateRequest",
     "BatchResponse",
     "BatchFileResponse",

@@ -52,7 +52,6 @@ class Settings(BaseSettings):
 
     # Cloud Storage (batch file uploads); reuses the Firestore project above.
     storage_bucket: str = "batches"
-    max_upload_bytes: int = 32 * 1024 * 1024  # 32 MiB
 
     # Processing timeout for POST /process/timeouts. Constrained to >= 1 so a
     # misconfigured env can't time out batches that only just started.

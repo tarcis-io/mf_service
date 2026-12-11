@@ -36,6 +36,10 @@ class BatchNotProcessableError(Exception):
     """Raised when a batch cannot be processed because it is not ``created``."""
 
 
+class BatchNotConfirmableError(Exception):
+    """Raised when a batch's upload can't be confirmed: it is not ``creating``."""
+
+
 @runtime_checkable
 class BatchRepository(Protocol):
     """Storage contract for :class:`~mf_service.domain.Batch` entities.
@@ -61,6 +65,19 @@ class BatchRepository(Protocol):
         :class:`DuplicateBatchNameError` if the new name is taken by another of
         the user's batches. A rename is not a status change, so ``updated`` is
         left untouched.
+        """
+
+    def confirm_upload(self, user_id: str, batch_id: str) -> Batch:
+        """Atomically move the user's ``creating`` batch to ``created``.
+
+        Called once the client has uploaded every required file through the
+        signed URLs (see the ``/batches/{id}/complete`` route), so ``created``
+        still means the files are present. Scoped by ``user_id`` — another user's
+        id raises :class:`BatchNotFoundError`. Raises
+        :class:`BatchNotConfirmableError` if the batch is not in
+        :attr:`~mf_service.domain.BatchStatus.CREATING` (e.g. already confirmed),
+        so a double-confirm is rejected rather than re-stamping it. The check and
+        the flip are one atomic step; ``updated`` is stamped by the status change.
         """
 
     def update_status(
@@ -175,6 +192,16 @@ class InMemoryBatchRepository:
             if self._name_taken(user_id, name, exclude_id=batch_id):
                 raise DuplicateBatchNameError(name)
             batch.name = name
+            return self._snapshot(batch)
+
+    def confirm_upload(self, user_id: str, batch_id: str) -> Batch:
+        with self._lock:
+            batch = self._batches.get(batch_id)
+            if batch is None or batch.user_id != user_id:
+                raise BatchNotFoundError(batch_id)
+            if batch.status is not BatchStatus.CREATING:
+                raise BatchNotConfirmableError(batch_id)
+            batch.set_status(BatchStatus.CREATED)
             return self._snapshot(batch)
 
     def update_status(

@@ -27,13 +27,12 @@ classifiers = [
 # Only the dependencies the current surface needs are listed; data-store and
 # other libraries are added alongside the endpoints that introduce them.
 dependencies = [
-    "fastapi>=0.166.0",
+    "fastapi>=0.167.0",
     "uvicorn[standard]>=0.56.0",
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.4",
-    "python-multipart>=0.0.34",
-    "google-cloud-firestore>=2.34.2",
-    "google-cloud-storage>=3.18.0",
+    "google-cloud-firestore>=2.34.3",
+    "google-cloud-storage>=3.18.1",
     # The processing pipeline writes its results as an .xlsx workbook. mf_engine
     # keeps openpyxl in an optional extra (it never writes files itself), so the
     # service declares it directly as the one that does.

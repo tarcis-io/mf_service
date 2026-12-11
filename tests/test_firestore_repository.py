@@ -18,6 +18,7 @@ import pytest
 
 from mf_service.domain import Batch, BatchStatus
 from mf_service.repository import (
+    BatchNotConfirmableError,
     BatchNotFoundError,
     BatchNotProcessableError,
     DuplicateBatchNameError,
@@ -286,6 +287,42 @@ def test_rename_to_existing_name_raises(repo: FirestoreBatchRepository) -> None:
 def test_rename_to_same_name_is_noop(repo: FirestoreBatchRepository) -> None:
     batch = repo.create(Batch(user_id="u1", name="keep"))
     assert repo.rename("u1", batch.id, "keep").name == "keep"
+
+
+# --- confirm_upload ----------------------------------------------------------
+
+
+def test_confirm_upload_flips_creating_to_created(
+    repo: FirestoreBatchRepository,
+) -> None:
+    batch = repo.create(Batch(user_id="u1", name="b1"))  # born 'creating'
+    confirmed = repo.confirm_upload("u1", batch.id)
+    assert confirmed.status is BatchStatus.CREATED
+    assert repo.get("u1", batch.id).status is BatchStatus.CREATED
+
+
+def test_confirm_upload_missing_raises(repo: FirestoreBatchRepository) -> None:
+    with pytest.raises(BatchNotFoundError):
+        repo.confirm_upload("u1", "missing")
+
+
+def test_confirm_upload_other_user_raises(
+    repo: FirestoreBatchRepository,
+) -> None:
+    batch = repo.create(Batch(user_id="u1", name="b1"))
+    with pytest.raises(BatchNotFoundError):
+        repo.confirm_upload("u2", batch.id)
+    assert repo.get("u1", batch.id).status is BatchStatus.CREATING
+
+
+def test_confirm_upload_rejects_non_creating(
+    repo: FirestoreBatchRepository,
+) -> None:
+    # A second confirm (batch now 'created') is rejected, not re-stamped.
+    batch = repo.create(Batch(user_id="u1", name="b1"))
+    repo.confirm_upload("u1", batch.id)
+    with pytest.raises(BatchNotConfirmableError):
+        repo.confirm_upload("u1", batch.id)
 
 
 # --- update_status -----------------------------------------------------------

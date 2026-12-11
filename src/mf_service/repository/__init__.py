@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from mf_service.repository.batch import (
     IN_PROGRESS_STATUSES,
+    BatchNotConfirmableError,
     BatchNotFoundError,
     BatchNotProcessableError,
     BatchRepository,
@@ -24,6 +25,7 @@ __all__ = [
     "BatchNotFoundError",
     "DuplicateBatchNameError",
     "BatchNotProcessableError",
+    "BatchNotConfirmableError",
     "InMemoryBatchRepository",
     "FirestoreBatchRepository",
     "IN_PROGRESS_STATUSES",

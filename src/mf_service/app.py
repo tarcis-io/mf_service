@@ -11,6 +11,7 @@ from fastapi import FastAPI
 
 from mf_service.api.v1 import router as v1_router
 from mf_service.api.v1.batches import (
+    batch_not_confirmable_handler,
     batch_not_found_handler,
     batch_not_processable_handler,
     duplicate_name_handler,
@@ -18,6 +19,7 @@ from mf_service.api.v1.batches import (
 )
 from mf_service.core.config import Settings, get_settings
 from mf_service.repository import (
+    BatchNotConfirmableError,
     BatchNotFoundError,
     BatchNotProcessableError,
     DuplicateBatchNameError,
@@ -55,6 +57,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_exception_handler(ObjectNotFoundError, object_not_found_handler)
     app.add_exception_handler(
         BatchNotProcessableError, batch_not_processable_handler
+    )
+    app.add_exception_handler(
+        BatchNotConfirmableError, batch_not_confirmable_handler
     )
 
     app.include_router(v1_router)

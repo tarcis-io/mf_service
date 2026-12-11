@@ -65,8 +65,7 @@ def batch_client(
     Overriding ``get_batch_repository`` / ``get_batch_storage`` (otherwise
     process-wide singletons) gives each test a clean store, shared with the
     ``batch_repo`` / ``batch_storage`` fixtures so a test can assert against them
-    directly — including the files written by the create endpoint's background
-    upload (TestClient runs background tasks before returning).
+    directly.
     """
     app = create_app()
     app.dependency_overrides[get_batch_repository] = lambda: batch_repo

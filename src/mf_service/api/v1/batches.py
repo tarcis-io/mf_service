@@ -6,12 +6,13 @@ own batches, and another user's batch id reads as *not found*. The file routes
 resolve the batch by ``(user_id, batch_id)`` before touching storage, so a
 missing or other-user batch is a ``404`` and never reaches the object store.
 
-Creating a batch is a multipart upload of its required files (see
-:data:`~mf_service.domain.REQUIRED_BATCH_FILES`): the route validates and reads
-them, persists the batch as ``creating``, returns it immediately, and uploads
-the files to object storage in a background job that flips the batch to
-``created`` (or ``error``) when it finishes. Deleting a batch also deletes its
-stored files.
+Creating a batch takes a JSON ``name`` and returns the batch (status
+``creating``) together with one short-lived signed upload URL per required file
+(see :data:`~mf_service.domain.REQUIRED_BATCH_FILES`). The client ``PUT``s each
+file straight to object storage through its URL — the bytes never pass through
+this service — then calls ``POST /batches/{id}/complete``, which verifies every
+file is present and flips the batch to ``created``. Deleting a batch also deletes
+its stored files.
 
 The routes stay thin. Persistence and the per-user name-uniqueness invariant
 live in the :class:`~mf_service.repository.BatchRepository`; the routes only
@@ -26,29 +27,20 @@ from __future__ import annotations
 import io
 import zipfile
 from collections.abc import Awaitable, Callable
-from typing import Annotated
 from urllib.parse import quote
 
-from fastapi import (
-    APIRouter,
-    BackgroundTasks,
-    Depends,
-    File,
-    Form,
-    HTTPException,
-    Request,
-    UploadFile,
-    status,
-)
+from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import JSONResponse, Response
 
-from mf_service.core.config import Settings, get_settings
 from mf_service.core.deps import BatchRepositoryDep, BatchStorageDep, UserIdDep
-from mf_service.core.jobs import finish_batch_job
-from mf_service.domain import REQUIRED_BATCH_FILES, Batch, BatchStatus
-from mf_service.repository import BatchRepository
-from mf_service.schemas import BatchFileResponse, BatchResponse, BatchUpdateRequest
-from mf_service.storage import BatchStorage
+from mf_service.domain import REQUIRED_BATCH_FILES, Batch
+from mf_service.schemas import (
+    BatchCreatedResponse,
+    BatchCreateRequest,
+    BatchFileResponse,
+    BatchResponse,
+    BatchUpdateRequest,
+)
 
 router = APIRouter(prefix="/batches", tags=["batches"])
 
@@ -60,70 +52,8 @@ __all__ = [
     "duplicate_name_handler",
     "object_not_found_handler",
     "batch_not_processable_handler",
+    "batch_not_confirmable_handler",
 ]
-
-
-def _clean_name(name: str) -> str:
-    """Trim ``name`` and reject a blank/whitespace-only or over-long value.
-
-    Mirrors the JSON models' name rules (1–255 chars after trimming) for the
-    multipart ``name`` form field, which pydantic does not validate for us.
-    """
-    cleaned = name.strip()
-    if not 1 <= len(cleaned) <= 255:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="name must be 1–255 characters after trimming.",
-        )
-    return cleaned
-
-
-def _read_within_limit(file: UploadFile, max_bytes: int) -> bytes:
-    """Read an upload, rejecting one larger than ``max_bytes`` with 413.
-
-    Reads at most ``max_bytes + 1`` bytes rather than the whole part up front:
-    the one extra byte is enough to tell "over the limit" from "exactly at it",
-    while capping how much an oversize upload can force into the buffer before it
-    is rejected (reading unbounded then measuring would defeat the limit's point
-    on a memory-constrained instance). A part of exactly ``max_bytes`` is allowed.
-    """
-    data = file.file.read(max_bytes + 1)
-    if len(data) > max_bytes:
-        raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail=(
-                f"{file.filename or 'file'} exceeds the "
-                f"{max_bytes}-byte per-file limit."
-            ),
-        )
-    return data
-
-
-def _upload_files_then_finish(
-    repo: BatchRepository,
-    storage: BatchStorage,
-    batch_id: str,
-    files: list[tuple[str, bytes, str | None]],
-) -> None:
-    """Background job: upload every file, then flip the batch's status.
-
-    Uploads each file to ``<bucket>/<batch id>/<filename>``; on success moves the
-    batch to ``created``, and on any failure to ``error`` with the message. Both
-    outcomes stamp ``updated``. Finalisation (and the batch-deleted-mid-upload
-    case) is handled by :func:`~mf_service.core.jobs.finish_batch_job`.
-    """
-
-    def _upload() -> None:
-        for filename, data, content_type in files:
-            storage.upload(batch_id, filename, data, content_type=content_type)
-
-    finish_batch_job(
-        repo,
-        storage,
-        batch_id,
-        success_status=BatchStatus.CREATED,
-        work=_upload,
-    )
 
 
 def _content_disposition(filename: str) -> str:
@@ -153,78 +83,79 @@ def _content_disposition(filename: str) -> str:
 
 @router.post(
     "",
-    response_model=BatchResponse,
+    response_model=BatchCreatedResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Create a batch",
     responses={
         status.HTTP_409_CONFLICT: {"description": "Name already in use"},
-        status.HTTP_413_REQUEST_ENTITY_TOO_LARGE: {
-            "description": "An uploaded file exceeds the per-file size limit"
-        },
     },
 )
 def create_batch(
+    body: BatchCreateRequest,
     user_id: UserIdDep,
     repo: BatchRepositoryDep,
     storage: BatchStorageDep,
-    background: BackgroundTasks,
-    settings: Annotated[Settings, Depends(get_settings)],
-    name: Annotated[str, Form(description="Batch name; unique per user.")],
-    mzmine_annotations: Annotated[
-        UploadFile, File(alias="mzmine_annotations.csv")
-    ],
-    mzmine_full_feature_table: Annotated[
-        UploadFile, File(alias="mzmine_full_feature_table.csv")
-    ],
-    mzmine_metadata: Annotated[UploadFile, File(alias="mzmine_metadata.csv")],
-    gnps_feature_table_reformated: Annotated[
-        UploadFile, File(alias="gnps_feature_table_reformated.csv")
-    ],
-    gnps_merged_results: Annotated[
-        UploadFile, File(alias="gnps_merged_results.tsv")
-    ],
-) -> BatchResponse:
-    """Create a batch from its required file uploads.
+) -> BatchCreatedResponse:
+    """Create a batch and return it with signed upload URLs for its files.
 
-    A ``multipart/form-data`` request with a ``name`` field and one part per
-    file in :data:`~mf_service.domain.REQUIRED_BATCH_FILES` (each at most
-    ``MF_SERVICE_MAX_UPLOAD_BYTES``). The owning user comes from the
-    ``X-User-Id`` header; the id, timestamps, and initial ``creating`` status
-    are server-assigned.
+    A JSON ``{"name": ...}`` body; the owning user comes from the ``X-User-Id``
+    header, and the id, timestamps, and initial ``creating`` status are
+    server-assigned. Returns ``409`` if the name is already taken for this user.
 
-    The batch is returned as soon as it is persisted (status ``creating``); the
-    files are uploaded to storage in a background job that then moves it to
-    ``created`` — or ``error`` if an upload fails. Returns ``409`` if the name is
-    taken, ``413`` if a file is too large.
+    The response carries the batch (status ``creating``) and one short-lived
+    signed URL per file in :data:`~mf_service.domain.REQUIRED_BATCH_FILES`. The
+    client uploads each file directly to object storage via its URL (a ``PUT``),
+    then calls ``POST /batches/{id}/complete`` to move the batch to ``created``.
     """
-    cleaned_name = _clean_name(name)
-
-    # A missing part is already a 422 from FastAPI's required-parameter check;
-    # read each in REQUIRED_BATCH_FILES order so stored files share one order.
-    uploads = {
-        "mzmine_annotations.csv": mzmine_annotations,
-        "mzmine_full_feature_table.csv": mzmine_full_feature_table,
-        "mzmine_metadata.csv": mzmine_metadata,
-        "gnps_feature_table_reformated.csv": gnps_feature_table_reformated,
-        "gnps_merged_results.tsv": gnps_merged_results,
-    }
-    files = [
-        (
-            filename,
-            _read_within_limit(uploads[filename], settings.max_upload_bytes),
-            uploads[filename].content_type,
-        )
+    created = repo.create(Batch(user_id=user_id, name=body.name))
+    upload_urls = {
+        filename: storage.signed_upload_url(created.id, filename)
         for filename in REQUIRED_BATCH_FILES
-    ]
-
-    batch = Batch(user_id=user_id, name=cleaned_name)
-    created = repo.create(batch)
-
-    # Upload after responding; the task owns the creating→created/error move.
-    background.add_task(
-        _upload_files_then_finish, repo, storage, created.id, files
+    }
+    return BatchCreatedResponse(
+        batch=BatchResponse.from_domain(created), upload_urls=upload_urls
     )
-    return BatchResponse.from_domain(created)
+
+
+@router.post(
+    "/{batch_id}/complete",
+    response_model=BatchResponse,
+    summary="Confirm a batch's uploads and mark it created",
+    responses={
+        status.HTTP_404_NOT_FOUND: {"description": "No such batch"},
+        status.HTTP_409_CONFLICT: {
+            "description": "Files still missing, or the batch is not 'creating'"
+        },
+    },
+)
+def complete_batch(
+    batch_id: str,
+    user_id: UserIdDep,
+    repo: BatchRepositoryDep,
+    storage: BatchStorageDep,
+) -> BatchResponse:
+    """Confirm a batch's uploads are done and move it to ``created``.
+
+    Call this once every file returned by ``POST /batches`` has been uploaded to
+    its signed URL. The route resolves the batch by ``(user_id, batch_id)`` —
+    ``404`` if missing or another user's — then checks that every file in
+    :data:`~mf_service.domain.REQUIRED_BATCH_FILES` is present in storage,
+    returning ``409`` with the missing names if any are absent (so a premature or
+    partial upload can't be marked ready). On success the batch moves to
+    ``created`` via the repository; confirming one that is not ``creating`` (e.g.
+    already confirmed) is a ``409``.
+    """
+    repo.get(user_id, batch_id)  # ownership/existence check (raises -> 404)
+
+    stored = {f.filename for f in storage.list_files(batch_id)}
+    missing = [name for name in REQUIRED_BATCH_FILES if name not in stored]
+    if missing:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Batch uploads incomplete; missing: {', '.join(missing)}.",
+        )
+
+    return BatchResponse.from_domain(repo.confirm_upload(user_id, batch_id))
 
 
 @router.get(
@@ -446,4 +377,7 @@ object_not_found_handler = _error_handler(
 )
 batch_not_processable_handler = _error_handler(
     status.HTTP_409_CONFLICT, "Batch is not processable"
+)
+batch_not_confirmable_handler = _error_handler(
+    status.HTTP_409_CONFLICT, "Batch upload is not confirmable"
 )

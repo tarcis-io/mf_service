@@ -40,6 +40,18 @@ class BatchStorage(Protocol):
     batch's folder. :meth:`delete_batch` removes the whole folder.
     """
 
+    def signed_upload_url(self, batch_id: str, filename: str) -> str:
+        """Return a short-lived URL the caller ``PUT``s the file's bytes to.
+
+        The create endpoint hands these back so the client uploads each input
+        directly to the object store, rather than streaming bytes through the
+        service. The URL authorises writing exactly ``<batch_id>/<filename>`` and
+        expires after a short, fixed window; a client that wants the stored
+        object to carry a content type sets the ``Content-Type`` header on the
+        ``PUT``. The service never sees the bytes — it confirms the upload later
+        via :meth:`list_files` (see the ``/batches/{id}/complete`` route).
+        """
+
     def upload(
         self,
         batch_id: str,
@@ -48,7 +60,12 @@ class BatchStorage(Protocol):
         *,
         content_type: str | None = None,
     ) -> None:
-        """Store ``data`` as ``<batch_id>/<filename>`` (overwriting)."""
+        """Store ``data`` as ``<batch_id>/<filename>`` (overwriting).
+
+        Server-side writes only — today the processing pipeline's
+        ``results.xlsx``. Client uploads go straight to the object store through
+        a :meth:`signed_upload_url`, not through here.
+        """
 
     def list_files(self, batch_id: str) -> list[StoredFile]:
         """Return metadata for every file stored under ``<batch_id>/``.
@@ -81,16 +98,23 @@ class InMemoryBatchStorage:
     """A dict-backed :class:`BatchStorage` for tests and local runs.
 
     Keyed by ``(batch_id, filename)``, tracking each object's bytes, content
-    type, and write time. A lock guards the dicts so concurrent uploads (the
-    create flow uploads several files in one background job) and a delete don't
-    race.
+    type, and write time. A lock guards the dicts so a server-side write and a
+    delete don't race.
     """
+
+    #: Prefix of the fake upload URLs. Not a real endpoint — the in-memory store
+    #: has nowhere to PUT — but a stable, assertable shape for tests and local
+    #: runs, and visibly distinct from a real GCS signed URL.
+    _UPLOAD_URL_PREFIX = "memory://upload/"
 
     def __init__(self) -> None:
         self._objects: dict[tuple[str, str], bytes] = {}
         self._content_types: dict[tuple[str, str], str] = {}
         self._updated: dict[tuple[str, str], datetime] = {}
         self._lock = threading.Lock()
+
+    def signed_upload_url(self, batch_id: str, filename: str) -> str:
+        return f"{self._UPLOAD_URL_PREFIX}{batch_id}/{filename}"
 
     def upload(
         self,

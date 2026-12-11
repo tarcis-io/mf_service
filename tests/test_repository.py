@@ -10,6 +10,7 @@ import pytest
 
 from mf_service.domain import Batch, BatchStatus
 from mf_service.repository import (
+    BatchNotConfirmableError,
     BatchNotFoundError,
     BatchNotProcessableError,
     BatchRepository,
@@ -237,6 +238,46 @@ def test_rename_does_not_bump_updated(repo: InMemoryBatchRepository) -> None:
     before = batch.updated
     repo.rename("u1", batch.id, "new")
     assert repo.get("u1", batch.id).updated == before
+
+
+# --- confirm_upload (user-scoped) -------------------------------------------
+
+
+def test_confirm_upload_flips_creating_to_created(
+    repo: InMemoryBatchRepository,
+) -> None:
+    batch = repo.create(Batch(user_id="u1", name="b1"))  # born 'creating'
+    confirmed = repo.confirm_upload("u1", batch.id)
+    assert confirmed.status is BatchStatus.CREATED
+    assert repo.get("u1", batch.id).status is BatchStatus.CREATED
+
+
+def test_confirm_upload_missing_batch_raises_not_found(
+    repo: InMemoryBatchRepository,
+) -> None:
+    with pytest.raises(BatchNotFoundError):
+        repo.confirm_upload("u1", "missing")
+
+
+def test_confirm_upload_other_users_batch_raises_not_found(
+    repo: InMemoryBatchRepository,
+) -> None:
+    batch = repo.create(Batch(user_id="u1", name="b1"))
+    with pytest.raises(BatchNotFoundError):
+        repo.confirm_upload("u2", batch.id)
+    # Untouched for its real owner.
+    assert repo.get("u1", batch.id).status is BatchStatus.CREATING
+
+
+def test_confirm_upload_rejects_non_creating_status(
+    repo: InMemoryBatchRepository,
+) -> None:
+    # Only a 'creating' batch can be confirmed; a second confirm (now 'created')
+    # is rejected rather than re-stamped.
+    batch = repo.create(Batch(user_id="u1", name="b1"))
+    repo.confirm_upload("u1", batch.id)
+    with pytest.raises(BatchNotConfirmableError):
+        repo.confirm_upload("u1", batch.id)
 
 
 # --- update_status (not user-scoped) ----------------------------------------

@@ -2,8 +2,8 @@
 
 The wire format for a :class:`~mf_service.domain.Batch` is defined once in
 :class:`BatchResponse`, mapped from the entity by :meth:`BatchResponse.from_domain`.
-Creating a batch is a multipart file upload (its ``name`` is a form field and
-its validation lives in the route), so only the rename body is modelled here.
+Creating and renaming a batch both take a JSON ``name`` with identical rules, so
+the field is defined once in :func:`_name_field` and reused by both bodies.
 """
 
 from __future__ import annotations
@@ -16,22 +16,40 @@ from mf_service.domain import Batch, BatchStatus
 from mf_service.storage import StoredFile
 
 
-class BatchUpdateRequest(BaseModel):
-    """Body of ``PATCH /batches/{id}``. Only the name may be updated.
+def _name_field() -> str:
+    """The batch ``name`` field: trimmed, 1–255 chars, unique per user.
 
-    The name is trimmed and must be 1–255 characters. An unknown field is
-    rejected (``extra="forbid"``) so a caller's typo — or an attempt to set a
-    server-managed field — surfaces as a 422 rather than being silently dropped.
+    A factory (rather than a shared instance) because a pydantic ``FieldInfo`` is
+    bound to the model it is declared on; create and rename each get their own.
     """
-
-    model_config = {"str_strip_whitespace": True, "extra": "forbid"}
-
-    name: str = Field(
+    return Field(
         min_length=1,
         max_length=255,
         description="Human-readable batch name; unique per user.",
         examples=["Spring run 2026"],
     )
+
+
+# Strict bodies: trim strings, and reject any unknown field (``extra="forbid"``)
+# so a caller's typo — or an attempt to set a server-managed field — surfaces as
+# a 422 rather than being silently dropped.
+_STRICT_BODY = {"str_strip_whitespace": True, "extra": "forbid"}
+
+
+class BatchCreateRequest(BaseModel):
+    """Body of ``POST /batches``. The new batch's name (unique per user)."""
+
+    model_config = _STRICT_BODY
+
+    name: str = _name_field()
+
+
+class BatchUpdateRequest(BaseModel):
+    """Body of ``PATCH /batches/{id}``. Only the name may be updated."""
+
+    model_config = _STRICT_BODY
+
+    name: str = _name_field()
 
 
 class BatchResponse(BaseModel):
@@ -76,6 +94,29 @@ class BatchResponse(BaseModel):
     def from_domain(cls, batch: Batch) -> BatchResponse:
         """Build the response model from a domain :class:`Batch`."""
         return cls.model_validate(batch)
+
+
+class BatchCreatedResponse(BaseModel):
+    """The ``201`` body of ``POST /batches``: the new batch plus upload URLs.
+
+    ``batch`` is the batch in its initial ``creating`` status (same shape as
+    every other batch response). ``upload_urls`` maps each required filename to a
+    short-lived signed URL the caller ``PUT``s that file's bytes to, uploading
+    directly to object storage. Once all are uploaded the caller confirms via
+    ``POST /batches/{id}/complete``, which moves the batch to ``created``. The
+    URLs are returned only here, at creation — they are not stored or re-fetchable.
+    """
+
+    batch: BatchResponse = Field(description="The created batch (status 'creating').")
+    upload_urls: dict[str, str] = Field(
+        description="Map of required filename → signed upload URL (PUT).",
+        examples=[
+            {
+                "mzmine_annotations.csv": "https://storage.googleapis.com/...",
+                "mzmine_metadata.csv": "https://storage.googleapis.com/...",
+            }
+        ],
+    )
 
 
 class BatchFileResponse(BaseModel):

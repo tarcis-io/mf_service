@@ -1,14 +1,14 @@
 """Shared finalisation for batch background jobs.
 
-Both background jobs — the create upload and the processing pipeline — have the
-same shape: do some work that writes files to storage, then move the batch to a
-terminal status. :func:`finish_batch_job` captures that shape in one place so
-the two jobs can't drift, and handles the one case the routes can't: the batch
-being deleted while the job runs. The response is sent before the job runs, so a
-``DELETE`` can land in between; its delete removes the record (and the files that
-existed then) before the job's final status write, so that write would raise and
-any files the job writes afterwards would be left orphaned. The finaliser
-swallows the error and drops those files.
+A background job has the shape: do some work that writes files to storage, then
+move the batch to a terminal status. :func:`finish_batch_job` captures that shape
+in one place — the processing pipeline is the one job today, but it stays shared
+so a future job can't drift from it — and handles the one case the routes can't:
+the batch being deleted while the job runs. The response is sent before the job
+runs, so a ``DELETE`` can land in between; its delete removes the record (and the
+files that existed then) before the job's final status write, so that write would
+raise and any files the job writes afterwards would be left orphaned. The
+finaliser swallows the error and drops those files.
 """
 
 from __future__ import annotations

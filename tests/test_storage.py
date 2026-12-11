@@ -13,6 +13,7 @@ from __future__ import annotations
 import sys
 import types
 from collections.abc import Iterator
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -111,6 +112,15 @@ def test_in_memory_download_missing_raises() -> None:
         store.download("b1", "ghost.csv")
 
 
+def test_in_memory_signed_upload_url_is_deterministic() -> None:
+    # The fake URL encodes the object path so create-endpoint tests can assert on
+    # it; it is stable for a given (batch_id, filename).
+    store = InMemoryBatchStorage()
+    url = store.signed_upload_url("b1", "a.csv")
+    assert url == "memory://upload/b1/a.csv"
+    assert store.signed_upload_url("b1", "a.csv") == url
+
+
 # --- a tiny fake of the GCS surface the repo uses ----------------------------
 
 
@@ -156,6 +166,13 @@ class _Blob:
         except KeyError as exc:
             raise _FakeNotFound(self.name) from exc
 
+    def generate_signed_url(self, **kwargs: Any) -> str:
+        # Record the signing kwargs so a test can assert them, and return a
+        # deterministic, recognisable URL (the real client returns an opaque
+        # signed URL — the repo only passes it through).
+        self._client._signed_calls.append({"name": self.name, **kwargs})
+        return f"https://signed.example/{self.name}"
+
     def delete(self) -> None:
         self._client._store.pop(self.name, None)
         self._client._ctype.pop(self.name, None)
@@ -177,6 +194,7 @@ class _FakeStorageClient:
         self._ctype: dict[str, str] = {}
         self._updated: dict[str, Any] = {}
         self._unsized: set[str] = set()  # paths whose blob.size reads as None
+        self._signed_calls: list[dict[str, Any]] = []  # generate_signed_url kwargs
 
     def bucket(self, name: str) -> _Bucket:
         return _Bucket(self, name)
@@ -316,3 +334,41 @@ def test_gcs_download_missing_raises_object_not_found(
     # maps to 404; needs the fake google.cloud.exceptions installed.
     with pytest.raises(ObjectNotFoundError):
         gcs.download("b1", "ghost.csv")
+
+
+def test_gcs_signed_upload_url_signs_a_v4_put_for_the_object(
+    gcs: GCSBatchStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Stub the live-ADC credential dance (its own pragma'd method) so signing
+    # doesn't touch GCP; the key-file path signs locally with (None, None).
+    monkeypatch.setattr(gcs, "_signing_credentials", lambda: (None, None))
+
+    url = gcs.signed_upload_url("b1", "a.csv")
+
+    assert url == "https://signed.example/b1/a.csv"
+    # The repo signed a V4 PUT for exactly <batch id>/<filename>, with a
+    # positive, finite expiry.
+    (call,) = gcs._client._signed_calls  # type: ignore[attr-defined]
+    assert call["name"] == "b1/a.csv"
+    assert call["version"] == "v4"
+    assert call["method"] == "PUT"
+    assert isinstance(call["expiration"], timedelta)
+    assert call["expiration"] > timedelta(0)
+
+
+def test_gcs_signed_upload_url_passes_iam_signer_when_present(
+    gcs: GCSBatchStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # On Cloud Run the credentials have no private key, so signing goes through
+    # the IAM API: the service account email + an access token are forwarded to
+    # generate_signed_url. Simulate that by having _signing_credentials return a
+    # pair, and assert it reaches the signer.
+    monkeypatch.setattr(
+        gcs, "_signing_credentials", lambda: ("svc@proj.iam", "tok-123")
+    )
+
+    gcs.signed_upload_url("b1", "a.csv")
+
+    (call,) = gcs._client._signed_calls  # type: ignore[attr-defined]
+    assert call["service_account_email"] == "svc@proj.iam"
+    assert call["access_token"] == "tok-123"

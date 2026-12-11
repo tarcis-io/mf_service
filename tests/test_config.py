@@ -57,15 +57,12 @@ def test_firestore_overrides_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_storage_defaults() -> None:
     settings = Settings()
     assert settings.storage_bucket == "batches"
-    assert settings.max_upload_bytes == 32 * 1024 * 1024
 
 
 def test_storage_overrides_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MF_SERVICE_STORAGE_BUCKET", "my-bucket")
-    monkeypatch.setenv("MF_SERVICE_MAX_UPLOAD_BYTES", "1048576")
     settings = Settings()
     assert settings.storage_bucket == "my-bucket"
-    assert settings.max_upload_bytes == 1048576
 
 
 def test_server_overrides_from_env(monkeypatch: pytest.MonkeyPatch) -> None:

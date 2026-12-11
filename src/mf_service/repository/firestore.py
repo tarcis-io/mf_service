@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, TypeVar, cast
 from mf_service.domain import Batch, BatchStatus
 from mf_service.repository.batch import (
     IN_PROGRESS_STATUSES,
+    BatchNotConfirmableError,
     BatchNotFoundError,
     BatchNotProcessableError,
     DuplicateBatchNameError,
@@ -183,6 +184,25 @@ class FirestoreBatchRepository:
             return current
 
         return _rename(self._client.transaction())
+
+    def confirm_upload(self, user_id: str, batch_id: str) -> Batch:
+        batch_ref = self._batches.document(batch_id)
+
+        @self._transactional
+        def _confirm(txn: Transaction) -> Batch:
+            snapshot = batch_ref.get(transaction=txn)
+            if not snapshot.exists:
+                raise BatchNotFoundError(batch_id)
+            current = _from_document(snapshot.to_dict())
+            if current.user_id != user_id:
+                raise BatchNotFoundError(batch_id)
+            if current.status is not BatchStatus.CREATING:
+                raise BatchNotConfirmableError(batch_id)
+            current.set_status(BatchStatus.CREATED)
+            txn.update(batch_ref, _status_fields(current))
+            return current
+
+        return _confirm(self._client.transaction())
 
     def update_status(
         self,

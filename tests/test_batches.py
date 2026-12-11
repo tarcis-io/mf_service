@@ -1,25 +1,26 @@
 """Tests for the /batches CRUD routes.
 
-These exercise the full HTTP surface against an isolated in-memory repository
-and file store (the ``batch_client`` fixture — see its docstring for how the
-create endpoint's background upload is already done once the call returns),
-including user scoping via the X-User-Id header, the multipart create +
-background upload, and the 404/409/413/422 mappings.
+These exercise the full HTTP surface against an isolated in-memory repository and
+file store (the ``batch_client`` fixture), including user scoping via the
+X-User-Id header, the JSON create + signed-URL response, the
+``/complete`` confirmation step, and the 404/409/422 mappings.
+
+Uploads no longer flow through the service — the client PUTs each file straight
+to object storage via the signed URLs that create returns — so tests that need a
+batch's files present seed the in-memory store directly (``_seed_files``) the way
+a real client's direct uploads would.
 """
 
 from __future__ import annotations
 
-import dataclasses
 import inspect
 import io
 import zipfile
 from datetime import datetime
 
-import pytest
-from fastapi.testclient import TestClient
-
 import mf_service.api.v1.batches as batches_module
 from conftest import USER, auth
+from fastapi.testclient import TestClient
 from mf_service.domain import REQUIRED_BATCH_FILES, Batch, BatchStatus
 from mf_service.repository import InMemoryBatchRepository
 from mf_service.schemas import BatchResponse
@@ -40,61 +41,88 @@ def test_response_model_fields_match_the_domain_entity() -> None:
     # BatchResponse is populated from a Batch via from_attributes, so the two
     # must carry the same fields: a field added to one but not the other would
     # silently vanish from the API. This guards that pairing (and BATCH_FIELDS).
+    import dataclasses
+
     domain_fields = {f.name for f in dataclasses.fields(Batch)}
     assert set(BatchResponse.model_fields) == domain_fields == BATCH_FIELDS
 
 
-def _files(**overrides: bytes) -> dict[str, tuple[str, bytes, str]]:
-    """Build the multipart ``files=`` mapping with all required parts.
-
-    Each part defaults to a tiny unique CSV/TSV payload; pass ``overrides`` keyed
-    by filename to replace a part's bytes (e.g. an oversize body), or drop one by
-    passing it as ``None`` via ``_files_without``.
-    """
-    out: dict[str, tuple[str, bytes, str]] = {}
-    for filename in REQUIRED_BATCH_FILES:
-        ctype = "text/tab-separated-values" if filename.endswith(".tsv") else "text/csv"
-        data = overrides.get(filename, f"col\n{filename}".encode())
-        out[filename] = (filename, data, ctype)
-    return out
-
-
 def _create(
-    client: TestClient, name: str = "b1", user: str = USER, **override: bytes
+    client: TestClient, name: str = "b1", user: str = USER
 ) -> dict:
-    resp = client.post(
-        "/batches", data={"name": name}, files=_files(**override), headers=auth(user)
-    )
+    """POST a batch (JSON name) and return the created batch dict.
+
+    The 201 body is ``{"batch": ..., "upload_urls": ...}``; this returns the
+    inner batch (status 'creating') for the common case. Tests that assert on the
+    URLs read the full body themselves.
+    """
+    resp = client.post("/batches", json={"name": name}, headers=auth(user))
     assert resp.status_code == 201, resp.text
-    return resp.json()
+    return resp.json()["batch"]
+
+
+def _seed_files(
+    storage: InMemoryBatchStorage, batch_id: str, **overrides: bytes
+) -> dict[str, bytes]:
+    """Write the required files straight into the store, as a client's uploads would.
+
+    Each file defaults to a tiny unique CSV/TSV payload; pass ``overrides`` keyed
+    by filename to replace a part's bytes, or omit one to seed a partial upload by
+    passing ``only=[...]`` through a caller-side filter. Returns ``{filename:
+    bytes}`` so download assertions can check exact bytes.
+    """
+    written: dict[str, bytes] = {}
+    for filename in REQUIRED_BATCH_FILES:
+        ctype = (
+            "text/tab-separated-values"
+            if filename.endswith(".tsv")
+            else "text/csv"
+        )
+        data = overrides.get(filename, f"col\n{filename}".encode())
+        storage.upload(batch_id, filename, data, content_type=ctype)
+        written[filename] = data
+    return written
 
 
 # --- create ------------------------------------------------------------------
 
 
-def test_create_returns_201_with_full_batch(batch_client: TestClient) -> None:
-    resp = batch_client.post(
-        "/batches", data={"name": "b1"}, files=_files(), headers=auth()
-    )
+def test_create_returns_201_with_batch_and_upload_urls(
+    batch_client: TestClient,
+) -> None:
+    resp = batch_client.post("/batches", json={"name": "b1"}, headers=auth())
     assert resp.status_code == 201
     body = resp.json()
-    assert set(body) == BATCH_FIELDS
+    assert set(body) == {"batch", "upload_urls"}
+    assert set(body["batch"]) == BATCH_FIELDS
 
 
-def test_create_returns_creating_then_uploads_in_background(
+def test_create_returns_creating_and_stores_nothing(
     batch_client: TestClient,
     batch_repo: InMemoryBatchRepository,
     batch_storage: InMemoryBatchStorage,
 ) -> None:
-    # The response is serialised before the background upload runs, so it shows
-    # the initial 'creating'. Once the call returns (TestClient has run the task)
-    # the batch is 'created' and every required file is in storage under its id.
+    # Create persists the batch as 'creating' and hands back upload URLs, but the
+    # service itself writes no files — the client uploads them directly to storage
+    # afterwards, then calls /complete.
     body = _create(batch_client, "b1")
     assert body["status"] == BatchStatus.CREATING.value
 
     stored_batch = batch_repo.get(USER, body["id"])
-    assert stored_batch.status is BatchStatus.CREATED
-    assert set(batch_storage.files_for(body["id"])) == set(REQUIRED_BATCH_FILES)
+    assert stored_batch.status is BatchStatus.CREATING
+    assert batch_storage.files_for(body["id"]) == {}
+
+
+def test_create_returns_a_url_for_every_required_file(
+    batch_client: TestClient,
+) -> None:
+    body = batch_client.post(
+        "/batches", json={"name": "b1"}, headers=auth()
+    ).json()
+    urls = body["upload_urls"]
+    # One URL per required file, and each is a non-empty string.
+    assert set(urls) == set(REQUIRED_BATCH_FILES)
+    assert all(isinstance(u, str) and u for u in urls.values())
 
 
 def test_create_assigns_server_managed_fields(batch_client: TestClient) -> None:
@@ -110,9 +138,7 @@ def test_create_assigns_server_managed_fields(batch_client: TestClient) -> None:
 
 def test_create_duplicate_name_is_409(batch_client: TestClient) -> None:
     _create(batch_client, "dup")
-    resp = batch_client.post(
-        "/batches", data={"name": "dup"}, files=_files(), headers=auth()
-    )
+    resp = batch_client.post("/batches", json={"name": "dup"}, headers=auth())
     assert resp.status_code == 409
     assert resp.json()["detail"]  # a non-empty message (copy not pinned here)
 
@@ -122,151 +148,65 @@ def test_create_same_name_different_users_both_succeed(
 ) -> None:
     _create(batch_client, "same", user="user-a")
     resp = batch_client.post(
-        "/batches", data={"name": "same"}, files=_files(), headers=auth("user-b")
+        "/batches", json={"name": "same"}, headers=auth("user-b")
     )
     assert resp.status_code == 201
 
 
 def test_create_without_user_header_is_422(batch_client: TestClient) -> None:
-    resp = batch_client.post("/batches", data={"name": "b1"}, files=_files())
+    resp = batch_client.post("/batches", json={"name": "b1"})
     assert resp.status_code == 422
 
 
 def test_create_with_blank_user_header_is_422(batch_client: TestClient) -> None:
     resp = batch_client.post(
-        "/batches",
-        data={"name": "b1"},
-        files=_files(),
-        headers={"X-User-Id": "   "},
+        "/batches", json={"name": "b1"}, headers={"X-User-Id": "   "}
     )
     assert resp.status_code == 422
 
 
 def test_create_with_whitespace_name_is_422(batch_client: TestClient) -> None:
-    # Whitespace is stripped first, so an all-blank name trims to empty -> 422.
+    # Whitespace is stripped first (str_strip_whitespace), so an all-blank name
+    # trims to empty and fails min_length -> 422.
     resp = batch_client.post(
-        "/batches", data={"name": "   "}, files=_files(), headers=auth()
+        "/batches", json={"name": "   "}, headers=auth()
     )
     assert resp.status_code == 422
 
 
 def test_create_without_name_is_422(batch_client: TestClient) -> None:
-    resp = batch_client.post("/batches", files=_files(), headers=auth())
+    resp = batch_client.post("/batches", json={}, headers=auth())
+    assert resp.status_code == 422
+
+
+def test_create_with_empty_name_is_422(batch_client: TestClient) -> None:
+    resp = batch_client.post("/batches", json={"name": ""}, headers=auth())
     assert resp.status_code == 422
 
 
 def test_create_name_at_max_length_is_allowed(batch_client: TestClient) -> None:
     resp = batch_client.post(
-        "/batches", data={"name": "x" * 255}, files=_files(), headers=auth()
+        "/batches", json={"name": "x" * 255}, headers=auth()
     )
     assert resp.status_code == 201
 
 
 def test_create_name_too_long_is_422(batch_client: TestClient) -> None:
     resp = batch_client.post(
-        "/batches", data={"name": "x" * 256}, files=_files(), headers=auth()
+        "/batches", json={"name": "x" * 256}, headers=auth()
     )
     assert resp.status_code == 422
 
 
-def test_create_missing_a_required_file_is_422(batch_client: TestClient) -> None:
-    # Drop one required part; FastAPI's required-parameter check rejects it.
-    files = _files()
-    del files["mzmine_metadata.csv"]
-    resp = batch_client.post(
-        "/batches", data={"name": "b1"}, files=files, headers=auth()
-    )
-    assert resp.status_code == 422
-
-
-def test_create_with_empty_name_is_422(batch_client: TestClient) -> None:
-    resp = batch_client.post(
-        "/batches", data={"name": ""}, files=_files(), headers=auth()
-    )
-    assert resp.status_code == 422
-
-
-def test_create_file_over_limit_is_413(batch_client: TestClient) -> None:
-    # One file just over the configured 32 MiB default → 413 Payload Too Large.
-    oversize = b"x" * (32 * 1024 * 1024 + 1)
+def test_create_with_unknown_field_is_422(batch_client: TestClient) -> None:
+    # extra="forbid" on the create body: an attempt to set a server-managed field
+    # (e.g. status) is rejected rather than ignored.
     resp = batch_client.post(
         "/batches",
-        data={"name": "b1"},
-        files=_files(**{"gnps_merged_results.tsv": oversize}),
+        json={"name": "b1", "status": "created"},
         headers=auth(),
     )
-    assert resp.status_code == 413
-
-
-class _ShimUpload:
-    """Minimal UploadFile stand-in: a .file that records how much was read."""
-
-    def __init__(self, data: bytes, filename: str = "f.csv") -> None:
-        self.file = io.BytesIO(data)
-        self.filename = filename
-
-
-def test_read_within_limit_accepts_exactly_at_limit() -> None:
-    # A part of exactly max_bytes is allowed (the boundary is "> max_bytes").
-    up = _ShimUpload(b"x" * 100)
-    data = batches_module._read_within_limit(up, 100)  # type: ignore[arg-type]
-    assert data == b"x" * 100
-
-
-def test_read_within_limit_rejects_one_over_and_stops_reading() -> None:
-    # One byte over the limit is a 413 — and crucially the read is bounded: it
-    # pulls at most max_bytes + 1 bytes, never the whole oversize body (M7).
-    from fastapi import HTTPException
-
-    data = b"x" * 10_000
-    up = _ShimUpload(data)
-    with pytest.raises(HTTPException) as exc:
-        batches_module._read_within_limit(up, 100)  # type: ignore[arg-type]
-    assert exc.value.status_code == 413
-    # Only 101 bytes were consumed from the 10 KB source, not all of it.
-    assert up.file.tell() == 101
-
-
-def test_create_upload_failure_sets_error_status_and_message(
-    batch_client: TestClient,
-    batch_repo: InMemoryBatchRepository,
-    batch_storage: InMemoryBatchStorage,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # If an upload raises in the background job, the batch is moved to 'error'
-    # with the exception message (and 'updated' is stamped). The create response
-    # itself is still 201 'creating' — the failure happens after it is sent.
-    def boom(*args: object, **kwargs: object) -> None:
-        raise RuntimeError("bucket unavailable")
-
-    monkeypatch.setattr(batch_storage, "upload", boom)
-
-    body = _create(batch_client, "b1")
-    assert body["status"] == BatchStatus.CREATING.value
-
-    stored = batch_repo.get(USER, body["id"])
-    assert stored.status is BatchStatus.ERROR
-    assert stored.error_message == "bucket unavailable"
-    assert stored.updated >= stored.created
-
-
-def test_create_upload_job_cleans_up_if_batch_deleted_mid_upload() -> None:
-    # The 201 is sent before the upload job runs, so a DELETE can land in
-    # between: the record (and the files that existed then) are gone before the
-    # job's files land and its final status write. Drive the job directly for a
-    # batch that no longer exists: it must not raise, and the files it wrote must
-    # be cleaned up rather than left orphaned under a missing batch (C1).
-    repo = InMemoryBatchRepository()
-    storage = InMemoryBatchStorage()
-    files = [
-        (filename, b"data", "text/csv") for filename in REQUIRED_BATCH_FILES
-    ]
-
-    batches_module._upload_files_then_finish(repo, storage, "ghost", files)
-
-    # The uploads ran (files were written) but, finding no batch to mark, the job
-    # dropped them, so nothing is orphaned.
-    assert storage.files_for("ghost") == {}
+    assert resp.status_code == 422
 
 
 def test_create_response_field_types(batch_client: TestClient) -> None:
@@ -287,12 +227,99 @@ def test_create_and_batch_routes_are_sync() -> None:
     # a real backend/engine call here is blocking and must not stall the loop.
     for fn in (
         batches_module.create_batch,
+        batches_module.complete_batch,
         batches_module.list_batches,
         batches_module.get_batch,
         batches_module.update_batch,
         batches_module.delete_batch,
     ):
         assert not inspect.iscoroutinefunction(fn)
+
+
+# --- complete (confirm uploads) ----------------------------------------------
+
+
+def test_complete_marks_batch_created(
+    batch_client: TestClient,
+    batch_repo: InMemoryBatchRepository,
+    batch_storage: InMemoryBatchStorage,
+) -> None:
+    # All required files uploaded (seeded directly, as the client's PUTs would):
+    # /complete flips the batch to 'created' and returns it.
+    created = _create(batch_client, "b1")
+    _seed_files(batch_storage, created["id"])
+    resp = batch_client.post(
+        f"/batches/{created['id']}/complete", headers=auth()
+    )
+    assert resp.status_code == 200
+    assert resp.json()["status"] == BatchStatus.CREATED.value
+    assert batch_repo.get(USER, created["id"]).status is BatchStatus.CREATED
+
+
+def test_complete_with_no_files_is_409(batch_client: TestClient) -> None:
+    created = _create(batch_client, "b1")
+    resp = batch_client.post(
+        f"/batches/{created['id']}/complete", headers=auth()
+    )
+    assert resp.status_code == 409
+    # The message names what is still missing.
+    assert "missing" in resp.json()["detail"].lower()
+
+
+def test_complete_with_partial_upload_is_409(
+    batch_client: TestClient, batch_storage: InMemoryBatchStorage
+) -> None:
+    # Only some required files present → not ready, so 409 (and the batch stays
+    # 'creating', not flipped).
+    created = _create(batch_client, "b1")
+    batch_storage.upload(created["id"], REQUIRED_BATCH_FILES[0], b"x")
+    resp = batch_client.post(
+        f"/batches/{created['id']}/complete", headers=auth()
+    )
+    assert resp.status_code == 409
+
+
+def test_complete_is_idempotent_guard_second_call_is_409(
+    batch_client: TestClient, batch_storage: InMemoryBatchStorage
+) -> None:
+    # Once confirmed, the batch is no longer 'creating', so a second /complete is
+    # a 409 (BatchNotConfirmableError) rather than re-stamping it.
+    created = _create(batch_client, "b1")
+    _seed_files(batch_storage, created["id"])
+    assert (
+        batch_client.post(
+            f"/batches/{created['id']}/complete", headers=auth()
+        ).status_code
+        == 200
+    )
+    second = batch_client.post(
+        f"/batches/{created['id']}/complete", headers=auth()
+    )
+    assert second.status_code == 409
+
+
+def test_complete_missing_batch_is_404(batch_client: TestClient) -> None:
+    resp = batch_client.post("/batches/missing/complete", headers=auth())
+    assert resp.status_code == 404
+
+
+def test_complete_other_users_batch_is_404(
+    batch_client: TestClient, batch_storage: InMemoryBatchStorage
+) -> None:
+    created = _create(batch_client, "b1", user="user-a")
+    _seed_files(batch_storage, created["id"])
+    resp = batch_client.post(
+        f"/batches/{created['id']}/complete", headers=auth("user-b")
+    )
+    assert resp.status_code == 404
+
+
+def test_complete_without_user_header_is_422(batch_client: TestClient) -> None:
+    created = _create(batch_client, "b1")
+    assert (
+        batch_client.post(f"/batches/{created['id']}/complete").status_code
+        == 422
+    )
 
 
 # --- list --------------------------------------------------------------------
@@ -353,10 +380,13 @@ def test_get_without_user_header_is_422(batch_client: TestClient) -> None:
 # --- list files --------------------------------------------------------------
 
 
-def test_list_files_returns_all_uploaded(batch_client: TestClient) -> None:
-    # After create, the background upload has stored all required files; the
-    # listing returns one entry per file, with metadata.
+def test_list_files_returns_all_uploaded(
+    batch_client: TestClient, batch_storage: InMemoryBatchStorage
+) -> None:
+    # With all files uploaded (seeded directly), the listing returns one entry per
+    # file, with metadata.
     created = _create(batch_client, "b1")
+    _seed_files(batch_storage, created["id"])
     resp = batch_client.get(f"/batches/{created['id']}/files", headers=auth())
     assert resp.status_code == 200
     body = resp.json()
@@ -364,6 +394,15 @@ def test_list_files_returns_all_uploaded(batch_client: TestClient) -> None:
     one = body[0]
     assert set(one) == {"filename", "size", "content_type", "updated"}
     assert isinstance(one["size"], int)
+
+
+def test_list_files_empty_before_any_upload(batch_client: TestClient) -> None:
+    # A freshly created batch has no files yet (uploads happen after create), so
+    # the listing is empty rather than a 404.
+    created = _create(batch_client, "b1")
+    resp = batch_client.get(f"/batches/{created['id']}/files", headers=auth())
+    assert resp.status_code == 200
+    assert resp.json() == []
 
 
 def test_list_files_missing_batch_is_404(batch_client: TestClient) -> None:
@@ -388,14 +427,15 @@ def test_list_files_without_user_header_is_422(batch_client: TestClient) -> None
 
 
 def test_download_file_returns_bytes_and_disposition(
-    batch_client: TestClient,
+    batch_client: TestClient, batch_storage: InMemoryBatchStorage
 ) -> None:
     created = _create(batch_client, "b1")
+    _seed_files(batch_storage, created["id"])
     resp = batch_client.get(
         f"/batches/{created['id']}/files/mzmine_metadata.csv", headers=auth()
     )
     assert resp.status_code == 200
-    # The body is the exact bytes _files() uploaded for that part.
+    # The body is the exact bytes _seed_files uploaded for that part.
     assert resp.content == b"col\nmzmine_metadata.csv"
     assert resp.headers["content-type"] == "application/octet-stream"
     disp = resp.headers["content-disposition"]
@@ -433,9 +473,12 @@ def test_content_disposition_all_non_ascii_name_falls_back_to_download() -> None
     assert "%" in disp.split("filename*=UTF-8''", 1)[1]
 
 
-def test_download_missing_file_is_404(batch_client: TestClient) -> None:
+def test_download_missing_file_is_404(
+    batch_client: TestClient, batch_storage: InMemoryBatchStorage
+) -> None:
     # Batch exists (and is owned), but the named file was never uploaded.
     created = _create(batch_client, "b1")
+    _seed_files(batch_storage, created["id"])
     resp = batch_client.get(
         f"/batches/{created['id']}/files/nope.csv", headers=auth()
     )
@@ -449,8 +492,11 @@ def test_download_missing_batch_is_404(batch_client: TestClient) -> None:
     assert resp.status_code == 404
 
 
-def test_download_other_users_batch_is_404(batch_client: TestClient) -> None:
+def test_download_other_users_batch_is_404(
+    batch_client: TestClient, batch_storage: InMemoryBatchStorage
+) -> None:
     created = _create(batch_client, "b1", user="user-a")
+    _seed_files(batch_storage, created["id"])
     resp = batch_client.get(
         f"/batches/{created['id']}/files/mzmine_metadata.csv",
         headers=auth("user-b"),
@@ -469,8 +515,11 @@ def test_download_without_user_header_is_422(batch_client: TestClient) -> None:
 # --- download archive (all files as a zip) -----------------------------------
 
 
-def test_archive_returns_zip_of_all_files(batch_client: TestClient) -> None:
+def test_archive_returns_zip_of_all_files(
+    batch_client: TestClient, batch_storage: InMemoryBatchStorage
+) -> None:
     created = _create(batch_client, "b1")
+    _seed_files(batch_storage, created["id"])
     resp = batch_client.get(
         f"/batches/{created['id']}/files/archive", headers=auth()
     )
@@ -481,19 +530,20 @@ def test_archive_returns_zip_of_all_files(batch_client: TestClient) -> None:
     assert 'filename="b1.zip"' in disp
     assert created["id"] not in disp
     # The body is a valid zip containing exactly the required files, each with
-    # the bytes _files() uploaded.
+    # the bytes _seed_files uploaded.
     archive = zipfile.ZipFile(io.BytesIO(resp.content))
     assert set(archive.namelist()) == set(REQUIRED_BATCH_FILES)
     assert archive.read("mzmine_metadata.csv") == b"col\nmzmine_metadata.csv"
 
 
 def test_archive_filename_uses_batch_name_with_spaces(
-    batch_client: TestClient,
+    batch_client: TestClient, batch_storage: InMemoryBatchStorage
 ) -> None:
     # A realistic name with spaces is carried through: the legacy filename keeps
     # it (quotes/control chars are stripped by _content_disposition, spaces are
     # fine) and filename* percent-encodes it.
     created = _create(batch_client, "Spring run 2026")
+    _seed_files(batch_storage, created["id"])
     resp = batch_client.get(
         f"/batches/{created['id']}/files/archive", headers=auth()
     )
@@ -504,13 +554,13 @@ def test_archive_filename_uses_batch_name_with_spaces(
 
 
 def test_archive_of_batch_with_no_files_is_empty_zip(
-    batch_client: TestClient, batch_repo: InMemoryBatchRepository
+    batch_client: TestClient,
 ) -> None:
     # A batch that exists but has no stored files yields a valid, empty zip
-    # (not a 404). Create the batch directly so nothing is uploaded.
-    batch = batch_repo.create(Batch(user_id=USER, name="empty"))
+    # (not a 404) — e.g. before its uploads have happened.
+    created = _create(batch_client, "empty")
     resp = batch_client.get(
-        f"/batches/{batch.id}/files/archive", headers=auth()
+        f"/batches/{created['id']}/files/archive", headers=auth()
     )
     assert resp.status_code == 200
     archive = zipfile.ZipFile(io.BytesIO(resp.content))
@@ -518,12 +568,13 @@ def test_archive_of_batch_with_no_files_is_empty_zip(
 
 
 def test_archive_does_not_shadow_single_file_download(
-    batch_client: TestClient,
+    batch_client: TestClient, batch_storage: InMemoryBatchStorage
 ) -> None:
     # Guards route ordering: '/files/archive' is the zip route, while
     # '/files/<name>' still downloads that one file (archive is not treated as a
     # filename, and a real filename is not treated as the archive route).
     created = _create(batch_client, "b1")
+    _seed_files(batch_storage, created["id"])
     one = batch_client.get(
         f"/batches/{created['id']}/files/mzmine_metadata.csv", headers=auth()
     )
@@ -571,16 +622,14 @@ def test_patch_does_not_change_status_or_updated(
     batch_client: TestClient,
 ) -> None:
     created = _create(batch_client, "old")
-    # Read the batch's actual state just before renaming: the background upload
-    # has already run, so status is now 'created' and updated has advanced.
-    # Baseline against that, not the create response's stale 'creating'.
+    # Baseline against the batch's current state (status 'creating', updated ==
+    # created); renaming must leave both untouched.
     before = batch_client.get(
         f"/batches/{created['id']}", headers=auth()
     ).json()
     renamed = batch_client.patch(
         f"/batches/{created['id']}", json={"name": "new"}, headers=auth()
     ).json()
-    # Rename is not a status change: status and updated are untouched by it.
     assert renamed["status"] == before["status"]
     assert renamed["updated"] == before["updated"]
 
@@ -686,7 +735,8 @@ def test_delete_also_removes_the_stored_files(
     # Deleting a batch cascades to its storage folder: the uploaded files are
     # gone afterwards.
     created = _create(batch_client, "b1")
-    assert batch_storage.files_for(created["id"])  # uploaded by the create job
+    _seed_files(batch_storage, created["id"])
+    assert batch_storage.files_for(created["id"])  # present before delete
     batch_client.delete(f"/batches/{created['id']}", headers=auth())
     assert batch_storage.files_for(created["id"]) == {}
 
@@ -700,6 +750,7 @@ def test_delete_other_users_batch_leaves_files_intact(
     batch_client: TestClient, batch_storage: InMemoryBatchStorage
 ) -> None:
     created = _create(batch_client, "b1", user="user-a")
+    _seed_files(batch_storage, created["id"])
     resp = batch_client.delete(f"/batches/{created['id']}", headers=auth("user-b"))
     assert resp.status_code == 404
     # A 404 must not touch storage — the owner's files are untouched.
@@ -730,13 +781,12 @@ def test_created_batch_is_visible_through_the_repository(
     batch_client: TestClient, batch_repo: InMemoryBatchRepository
 ) -> None:
     # The route and the fixture share one repository, so a created batch is
-    # retrievable directly — proving the route actually persisted it. By the time
-    # _create returns, the background upload has finished and flipped it to
-    # 'created'.
+    # retrievable directly — proving the route actually persisted it (as
+    # 'creating', since uploads/confirmation happen afterwards).
     created = _create(batch_client, "b1")
     stored = batch_repo.get(USER, created["id"])
     assert stored.name == "b1"
-    assert stored.status is BatchStatus.CREATED
+    assert stored.status is BatchStatus.CREATING
 
 
 def test_error_state_is_serialised_in_the_response(
