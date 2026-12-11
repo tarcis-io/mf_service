@@ -31,6 +31,25 @@ def _batch_prefix(batch_id: str) -> str:
     return f"{batch_id}/"
 
 
+def _signer_email(credentials: object) -> str | None:
+    """Return the service-account email to sign a URL with via IAM, or ``None``.
+
+    Credentials with no local private key — the Cloud Run / metadata-server case —
+    sign through the IAM ``signBlob`` API, which needs the service account's own
+    email. The signing interface exposes it as ``signer_email`` (some credential
+    types also spell it ``service_account_email``; the two hold the same address
+    when both are present). Read it with ``getattr`` so a credential that lacks it
+    — a local service-account **key** file, which signs with its private key —
+    yields ``None``, telling the caller to forward no email/token and let the key
+    sign locally.
+
+    Guarding on and reading the *same* attribute is deliberate: an earlier version
+    checked ``signer_email`` but read ``service_account_email``, which raised
+    ``AttributeError`` for any credential exposing only the former.
+    """
+    return getattr(credentials, "signer_email", None)
+
+
 class GCSBatchStorage:
     """A :class:`~mf_service.storage.BatchStorage` backed by a GCS bucket."""
 
@@ -67,15 +86,20 @@ class GCSBatchStorage:
         credential dance stays out of :meth:`signed_upload_url`, which tests cover
         through a fake blob. Returns ``(None, None)`` when ADC already exposes a
         private key (e.g. a local service-account key file), letting the key sign.
+
+        The email/no-email decision is delegated to :func:`_signer_email` (a pure,
+        unit-tested helper); only the ADC lookup and token refresh — which need
+        live credentials — stay behind this ``no cover`` boundary.
         """
         import google.auth
         import google.auth.transport.requests
 
         credentials, _ = google.auth.default()
-        if hasattr(credentials, "signer_email"):
-            credentials.refresh(google.auth.transport.requests.Request())
-            return credentials.service_account_email, credentials.token
-        return None, None
+        email = _signer_email(credentials)
+        if email is None:
+            return None, None
+        credentials.refresh(google.auth.transport.requests.Request())
+        return email, credentials.token
 
     def upload(
         self,

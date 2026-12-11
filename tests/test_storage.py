@@ -372,3 +372,49 @@ def test_gcs_signed_upload_url_passes_iam_signer_when_present(
     (call,) = gcs._client._signed_calls  # type: ignore[attr-defined]
     assert call["service_account_email"] == "svc@proj.iam"
     assert call["access_token"] == "tok-123"
+
+
+# --- _signer_email (pure credential-attribute pick) --------------------------
+#
+# The live-ADC dance in _signing_credentials stays `no cover`, but the one piece
+# of real logic in it — which attribute names the signer, and when there is none
+# — is extracted into _signer_email so it can be unit-tested with fake credential
+# objects (no GCP, no network).
+
+
+def test_signer_email_reads_signer_email_attribute() -> None:
+    # Credentials that expose `signer_email` (the signing interface) sign via IAM
+    # with that address.
+    from types import SimpleNamespace
+
+    from mf_service.storage.gcs import _signer_email
+
+    creds = SimpleNamespace(signer_email="svc@proj.iam.gserviceaccount.com")
+    assert _signer_email(creds) == "svc@proj.iam.gserviceaccount.com"
+
+
+def test_signer_email_none_without_signer_email_attribute() -> None:
+    # A local service-account key file has no `signer_email`; the helper returns
+    # None so the caller forwards no email/token and lets the key sign locally.
+    from types import SimpleNamespace
+
+    from mf_service.storage.gcs import _signer_email
+
+    creds = SimpleNamespace(token="irrelevant")  # no signer_email attribute
+    assert _signer_email(creds) is None
+
+
+def test_signer_email_reads_signer_email_even_if_service_account_email_present(
+) -> None:
+    # Regression guard for the old bug: the helper must read `signer_email`, not
+    # `service_account_email`. Give the two different values and confirm which one
+    # wins — a credential exposing only `signer_email` must not raise.
+    from types import SimpleNamespace
+
+    from mf_service.storage.gcs import _signer_email
+
+    creds = SimpleNamespace(
+        signer_email="signer@proj.iam.gserviceaccount.com",
+        service_account_email="different@proj.iam.gserviceaccount.com",
+    )
+    assert _signer_email(creds) == "signer@proj.iam.gserviceaccount.com"

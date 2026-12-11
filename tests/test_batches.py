@@ -18,9 +18,10 @@ import io
 import zipfile
 from datetime import datetime
 
+from fastapi.testclient import TestClient
+
 import mf_service.api.v1.batches as batches_module
 from conftest import USER, auth
-from fastapi.testclient import TestClient
 from mf_service.domain import REQUIRED_BATCH_FILES, Batch, BatchStatus
 from mf_service.repository import InMemoryBatchRepository
 from mf_service.schemas import BatchResponse

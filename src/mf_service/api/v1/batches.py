@@ -242,9 +242,9 @@ def download_batch_archive(
     finished, or failed, yields fewer entries — an empty batch yields a valid
     empty zip.
 
-    The archive is built in memory, so the whole set of files (each capped at the
-    per-file upload limit) is held at once; fine at the current handful of files,
-    but the spot to revisit (streamed zip, or signed URLs) if the set grows large.
+    The archive is built in memory, so the whole set of files is held at once;
+    fine at the current handful of files, but the spot to revisit (streamed zip,
+    or signed URLs) if the set grows large.
     """
     # Also the ownership/existence check (raises -> 404); the batch's name is
     # used for the download filename below.

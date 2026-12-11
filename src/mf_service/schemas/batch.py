@@ -150,4 +150,10 @@ class BatchFileResponse(BaseModel):
         return cls.model_validate(stored)
 
 
-__all__ = ["BatchUpdateRequest", "BatchResponse", "BatchFileResponse"]
+__all__ = [
+    "BatchCreateRequest",
+    "BatchUpdateRequest",
+    "BatchResponse",
+    "BatchCreatedResponse",
+    "BatchFileResponse",
+]
