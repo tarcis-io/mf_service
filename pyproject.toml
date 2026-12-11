@@ -38,7 +38,7 @@ dependencies = [
     # keeps openpyxl in an optional extra (it never writes files itself), so the
     # service declares it directly as the one that does.
     "openpyxl>=3.1.5",
-    "mf_engine @ git+https://github.com/tarcis-io/mf_engine.git@8e311dc6ee1f16d5df846d1046170ee838137b20",
+    "mf_engine @ git+https://github.com/tarcis-io/mf_engine.git@c638a3e7c1e1fd078a533451d0a87494d5e0c566",
 ]
 
 [project.optional-dependencies]
