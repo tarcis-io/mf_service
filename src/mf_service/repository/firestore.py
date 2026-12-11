@@ -154,9 +154,8 @@ class FirestoreBatchRepository:
         return batch
 
     def list_for_user(self, user_id: str) -> list[Batch]:
-        # Filter by owner and sort newest-first in Firestore. This needs a
-        # composite index on (user_id, created); Firestore's first-run error
-        # links straight to creating it.
+        # Filter by owner and sort newest-first in Firestore. Needs a composite
+        # index on (user_id, created) — see the README's Persistence section.
         from google.cloud.firestore import FieldFilter, Query
 
         query = self._batches.where(
@@ -226,8 +225,8 @@ class FirestoreBatchRepository:
 
     def claim_oldest_created(self) -> Batch | None:
         # Oldest batch in `created`, filtered + ordered in Firestore. Needs a
-        # composite index on (status, created); Firestore's first-run error
-        # links straight to creating it.
+        # composite index on (status, created) — see the README's Persistence
+        # section.
         from google.cloud.firestore import FieldFilter, Query
 
         query = (
@@ -262,8 +261,8 @@ class FirestoreBatchRepository:
         # candidates with a plain query per in-progress status, phase 2 flips each
         # in its own small transaction (`_fail_one`). Only each flip needs to be
         # atomic, not the sweep as a whole. Each query (status == s AND
-        # updated < cutoff) needs a composite index on (status, updated);
-        # Firestore's first-run error links straight to creating it.
+        # updated < cutoff) needs a composite index on (status, updated) — see the
+        # README's Persistence section.
         from google.cloud.firestore import FieldFilter
 
         candidate_ids = [

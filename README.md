@@ -182,8 +182,9 @@ time, or downloaded together as a zip. All three routes require `X-User-Id` and
 resolve the batch by `(user_id, id)` first, so a missing batch — or one owned by
 another user — is a `404`.
 
-`GET /batches/{id}/files` returns the files currently stored under the batch
-(a batch still uploading, or one that errored, may list fewer than five):
+`GET /batches/{id}/files` returns the files currently stored under the batch,
+ordered by filename (a batch still uploading, or one that errored, may list fewer
+than five):
 
 ```json
 // 200 response

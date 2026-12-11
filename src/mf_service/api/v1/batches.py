@@ -283,7 +283,7 @@ def list_batch_files(
 # wins over the catch-all filename parameter (routes match in declaration order).
 # Consequence: a stored object named exactly ``archive`` (no extension) can never
 # be fetched via the single-file route — this path always resolves to the zip. No
-# current file hits it (every REQUIRED_BATCH_FILES name and the ``annotations.csv``
+# current file hits it (every REQUIRED_BATCH_FILES name and the ``results.xlsx``
 # output has an extension); revisit if a future output could be named ``archive``.
 @router.get(
     "/{batch_id}/files/archive",
