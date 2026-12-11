@@ -305,10 +305,70 @@ emulator and set `FIRESTORE_EMULATOR_HOST`.
 Per-user name uniqueness is checked inside a transaction (query-then-write).
 Firestore has no unique constraint, so under two truly simultaneous creates of
 the same name a duplicate could slip through; the cost of closing that last gap
-(a second guard collection) was judged not worth it here. Listing a user's
-batches newest-first uses a `where` + `order_by` query that needs a composite
-index on `(user_id, created)`; Firestore's first-run error links straight to
-creating it.
+(a second guard collection) was judged not worth it here.
+
+#### Required composite indexes
+
+Three endpoints run `where` + `order_by` (or multi-field `where`) queries, and
+Firestore needs a **composite index** for each. Single-field lookups (get by id,
+the uniqueness check's `user_id` + `name` equality filter) are served by the
+automatic single-field indexes and need nothing extra.
+
+| Index (fields, order)         | Backs operation       | Endpoint(s)                                           |
+| ----------------------------- | --------------------- | ----------------------------------------------------- |
+| `user_id` ASC, `created` DESC | `list_for_user`       | `GET /batches` (list a user's batches, newest first)  |
+| `status` ASC, `created` ASC   | `claim_oldest_created`| `POST /process` with no body (oldest `created` batch) |
+| `status` ASC, `updated` ASC   | `fail_timed_out`      | `POST /process/timeouts` (sweep stuck batches)        |
+
+Until the matching index exists, its query fails at runtime with a
+`FAILED_PRECONDITION` error — so a fresh deployment will see `GET /batches`,
+body-less `POST /process`, and the scheduled `POST /process/timeouts` sweep
+return `500` until the indexes are built. **Create all three before serving
+traffic** (building is not instant on a non-empty collection). Two ways:
+
+- **On demand.** Firestore's first-run error for each query includes a console
+  link that pre-fills the exact index; click it once per query and wait for the
+  build. Fine for a quick start, but it means hitting the error once per index.
+- **Declaratively (recommended).** Commit the index definitions and deploy them
+  as part of the release, so a new environment is correct before first request.
+  With the Firebase CLI, a `firestore.indexes.json` captures all three:
+
+  ```json
+  {
+    "indexes": [
+      {
+        "collectionGroup": "batches",
+        "queryScope": "COLLECTION",
+        "fields": [
+          { "fieldPath": "user_id", "order": "ASCENDING" },
+          { "fieldPath": "created", "order": "DESCENDING" }
+        ]
+      },
+      {
+        "collectionGroup": "batches",
+        "queryScope": "COLLECTION",
+        "fields": [
+          { "fieldPath": "status", "order": "ASCENDING" },
+          { "fieldPath": "created", "order": "ASCENDING" }
+        ]
+      },
+      {
+        "collectionGroup": "batches",
+        "queryScope": "COLLECTION",
+        "fields": [
+          { "fieldPath": "status", "order": "ASCENDING" },
+          { "fieldPath": "updated", "order": "ASCENDING" }
+        ]
+      }
+    ],
+    "fieldOverrides": []
+  }
+  ```
+
+  Deploy with `firebase deploy --only firestore:indexes` (or create each with
+  `gcloud firestore indexes composite create`, or a Terraform
+  `google_firestore_index` resource). The `collectionGroup` must match
+  `MF_SERVICE_BATCHES_COLLECTION` if you change it from the `batches` default.
 
 A batch's uploaded **files** live in **Google Cloud Storage**, one folder per
 batch: `<bucket>/<batch id>/<filename>`. The bucket is configurable

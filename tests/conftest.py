@@ -6,9 +6,12 @@ installed; ``pip install -e ".[dev]"`` pulls it in via the git pin.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 import pytest
 from fastapi.testclient import TestClient
 
+from _fakes import fake_engine_installed
 from mf_service import create_app
 from mf_service.core.deps import get_batch_repository, get_batch_storage
 from mf_service.repository import InMemoryBatchRepository
@@ -16,6 +19,18 @@ from mf_service.storage import InMemoryBatchStorage
 
 #: Default user id used by the batch route tests (sent as the X-User-Id header).
 USER = "user-123"
+
+
+@pytest.fixture
+def fake_engine() -> Iterator[None]:
+    """Install fake ``mf_engine.processors`` modules for the test.
+
+    Shared by the pipeline and ``/process`` suites, which run the real pipeline
+    over fake engine processors (see :mod:`_fakes`). Restores any real modules on
+    teardown.
+    """
+    with fake_engine_installed():
+        yield
 
 
 def auth(user_id: str = USER) -> dict[str, str]:

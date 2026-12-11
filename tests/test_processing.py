@@ -4,23 +4,31 @@ The tasks import their engine pieces lazily: ``ANNOTATION_COLUMNS`` from the
 ``mf_engine.processors`` package and ``AnnotationInput`` /
 ``AnnotationProcessor`` from ``mf_engine.processors.annotation``, plus
 ``AbundanceInput`` / ``AbundanceProcessor`` from
-``mf_engine.processors.abundance``. The ``fake_engine`` fixture installs minimal
-stand-ins for all of them (fake processors that echo fixed tables), so the
-pipeline runs end to end without the real engine. The produced ``results.xlsx``
-is read back with ``openpyxl`` (a real dependency) to assert its tabs.
+``mf_engine.processors.abundance``. The shared ``fake_engine`` fixture (in
+``conftest.py``) installs minimal stand-ins for all of them — fake processors
+that echo fixed tables, defined in :mod:`_fakes` and shared with the ``/process``
+route tests. The produced ``results.xlsx`` is read back with ``openpyxl`` (a real
+dependency) to assert its tabs.
 """
 
 from __future__ import annotations
 
 import io
-import sys
-import types
-from collections.abc import Iterator
 from typing import Any
 
-import pytest
 from openpyxl import load_workbook
 
+from _fakes import (
+    ANNOTATION_COLUMNS as _ANN_COLUMNS,
+)
+from _fakes import (
+    SAMPLE_TYPES as _FAKE_SAMPLE_TYPES,
+)
+from _fakes import (
+    FakeAbundanceProcessor,
+    FakeAnnotationProcessor,
+    seed_inputs,
+)
 from mf_service.processing import (
     ABUNDANCES_SHEET,
     ANNOTATIONS_SHEET,
@@ -31,156 +39,15 @@ from mf_service.processing import (
 )
 from mf_service.storage import InMemoryBatchStorage
 
-# The fake annotation processor's fixed output: the columns it declares and the
-# row it returns (with an extra key the sheet writer must drop).
-_ANN_COLUMNS = ("Feature ID", "compound", "score")
-_FAKE_ANNOTATIONS = [
-    {"Feature ID": "1", "compound": "caffeine", "score": "0.9", "extra": "x"},
-]
-
-# The fake abundance processor's fixed output: data-driven sample-type columns
-# (no fixed constant) plus one row per feature.
-_FAKE_SAMPLE_TYPES = ["blank", "sample"]
-_FAKE_ABUNDANCES = [
-    {"Feature ID": "1", "blank": 0.0, "sample": 200.0},
-]
-
-
-class _FakeResult:
-    def __init__(self, annotations: list[dict[str, Any]]) -> None:
-        self.annotations = annotations
-
-
-class _FakeAnnotationInput:
-    def __init__(
-        self,
-        annotations: list[dict[str, Any]],
-        feature_table: list[dict[str, Any]],
-        library: list[dict[str, Any]],
-    ) -> None:
-        self.annotations = annotations
-        self.feature_table = feature_table
-        self.library = library
-
-
-class _FakeAnnotationProcessor:
-    """Echoes a fixed annotation table and records the input it received."""
-
-    def __init__(self) -> None:
-        self.received: _FakeAnnotationInput | None = None
-
-    def process(self, annotation_input: _FakeAnnotationInput) -> _FakeResult:
-        self.received = annotation_input
-        return _FakeResult(_FAKE_ANNOTATIONS)
-
-
-class _FakeAbundanceResult:
-    def __init__(
-        self, abundances: list[dict[str, Any]], sample_types: list[str]
-    ) -> None:
-        self.abundances = abundances
-        self.sample_types = sample_types
-
-
-class _FakeAbundanceInput:
-    def __init__(
-        self,
-        feature_table: list[dict[str, Any]],
-        metadata: list[dict[str, Any]],
-    ) -> None:
-        self.feature_table = feature_table
-        self.metadata = metadata
-
-
-class _FakeAbundanceProcessor:
-    """Echoes a fixed abundance table and records the input it received."""
-
-    def __init__(self) -> None:
-        self.received: _FakeAbundanceInput | None = None
-
-    def process(self, abundance_input: _FakeAbundanceInput) -> _FakeAbundanceResult:
-        self.received = abundance_input
-        return _FakeAbundanceResult(_FAKE_ABUNDANCES, _FAKE_SAMPLE_TYPES)
-
-
-@pytest.fixture
-def fake_engine() -> Iterator[None]:
-    """Install fake ``mf_engine.processors`` modules for the test.
-
-    Mirrors the real engine's layout: ``ANNOTATION_COLUMNS`` on the
-    ``mf_engine.processors`` package, with ``AnnotationInput`` /
-    ``AnnotationProcessor`` in the ``annotation`` submodule and ``AbundanceInput``
-    / ``AbundanceProcessor`` in the ``abundance`` submodule.
-    """
-    annotation = types.ModuleType("mf_engine.processors.annotation")
-    annotation.AnnotationInput = _FakeAnnotationInput  # type: ignore[attr-defined]
-    annotation.AnnotationProcessor = (  # type: ignore[attr-defined]
-        _FakeAnnotationProcessor
-    )
-    abundance = types.ModuleType("mf_engine.processors.abundance")
-    abundance.AbundanceInput = _FakeAbundanceInput  # type: ignore[attr-defined]
-    abundance.AbundanceProcessor = (  # type: ignore[attr-defined]
-        _FakeAbundanceProcessor
-    )
-    names = (
-        "mf_engine",
-        "mf_engine.processors",
-        "mf_engine.processors.annotation",
-        "mf_engine.processors.abundance",
-    )
-    saved = {name: sys.modules.get(name) for name in names}
-    mf_engine = sys.modules.get("mf_engine") or types.ModuleType("mf_engine")
-    processors = sys.modules.get("mf_engine.processors") or types.ModuleType(
-        "mf_engine.processors"
-    )
-    processors.ANNOTATION_COLUMNS = _ANN_COLUMNS  # type: ignore[attr-defined]
-    processors.annotation = annotation  # type: ignore[attr-defined]
-    processors.abundance = abundance  # type: ignore[attr-defined]
-    sys.modules["mf_engine"] = mf_engine
-    sys.modules["mf_engine.processors"] = processors
-    sys.modules["mf_engine.processors.annotation"] = annotation
-    sys.modules["mf_engine.processors.abundance"] = abundance
-    try:
-        yield
-    finally:
-        for name, mod in saved.items():
-            if mod is None:
-                sys.modules.pop(name, None)
-            else:
-                sys.modules[name] = mod
-
-
-def _seed_inputs(storage: InMemoryBatchStorage, batch_id: str) -> None:
-    """Upload the input files the two tasks read."""
-    storage.upload(
-        batch_id, "mzmine_annotations.csv", b"feature_id\n1", content_type="text/csv"
-    )
-    storage.upload(
-        batch_id,
-        "gnps_feature_table_reformated.csv",
-        b"feature_id\n1",
-        content_type="text/csv",
-    )
-    storage.upload(
-        batch_id,
-        "gnps_merged_results.tsv",
-        b"feature_id\tx\n1\ty",  # TSV, read with a tab delimiter
-        content_type="text/tab-separated-values",
-    )
-    storage.upload(
-        batch_id,
-        "mzmine_metadata.csv",
-        b"filename,ATTRIBUTE_Sample_Type\na.mzML,sample",
-        content_type="text/csv",
-    )
+_seed_inputs = seed_inputs
 
 
 def _run(storage: InMemoryBatchStorage, batch_id: str = "b1") -> dict[str, bytes]:
     return run_pipeline(
         batch_id,
         storage,
-        _FakeAnnotationProcessor(),
-        _FakeAbundanceProcessor(),
+        FakeAnnotationProcessor(),
+        FakeAbundanceProcessor(),
     )
 
 
@@ -248,9 +115,9 @@ def test_abundance_task_reads_feature_table_and_metadata(fake_engine: None) -> N
     # metadata (parsed to records), not the annotation inputs.
     storage = InMemoryBatchStorage()
     _seed_inputs(storage, "b1")
-    processor = _FakeAbundanceProcessor()
+    processor = FakeAbundanceProcessor()
 
-    run_pipeline("b1", storage, _FakeAnnotationProcessor(), processor)
+    run_pipeline("b1", storage, FakeAnnotationProcessor(), processor)
 
     assert processor.received is not None
     assert processor.received.feature_table == [{"feature_id": "1"}]
@@ -264,8 +131,8 @@ def test_run_pipeline_reads_library_as_tsv(fake_engine: None) -> None:
     # with a tab delimiter (one record with the expected columns), not as CSV.
     storage = InMemoryBatchStorage()
     _seed_inputs(storage, "b1")
-    processor = _FakeAnnotationProcessor()
-    run_pipeline("b1", storage, processor, _FakeAbundanceProcessor())
+    processor = FakeAnnotationProcessor()
+    run_pipeline("b1", storage, processor, FakeAbundanceProcessor())
     assert processor.received is not None
     assert processor.received.library == [{"feature_id": "1", "x": "y"}]
 
@@ -301,8 +168,8 @@ def test_annotation_task_is_a_pipeline_task(fake_engine: None) -> None:
     ctx = PipelineContext(
         batch_id="b1",
         storage=storage,
-        annotation_processor=_FakeAnnotationProcessor(),
-        abundance_processor=_FakeAbundanceProcessor(),
+        annotation_processor=FakeAnnotationProcessor(),
+        abundance_processor=FakeAbundanceProcessor(),
     )
     AnnotationTask().run(ctx)
     assert [s.title for s in ctx.sheets] == [ANNOTATIONS_SHEET]

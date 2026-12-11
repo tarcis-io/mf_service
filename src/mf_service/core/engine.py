@@ -16,8 +16,14 @@ if TYPE_CHECKING:  # type-checker only; no runtime engine import
     from mf_engine.processors.annotation import AnnotationProcessor
 
 
+@lru_cache
 def engine_version() -> str:
-    """Return ``mf_engine.__version__``, the engine's reported version."""
+    """Return ``mf_engine.__version__``, the engine's reported version.
+
+    Cached (like the processor builders below): the engine version is fixed for
+    the life of the process, so it is read once on the first ``GET /version`` and
+    reused thereafter rather than re-resolved on every request.
+    """
     # Imported inside the function so importing the app does not pull in the
     # engine until its version is actually requested.
     import mf_engine

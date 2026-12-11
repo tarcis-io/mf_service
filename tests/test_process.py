@@ -5,18 +5,16 @@ oldest 'created'), the 404/409 guards, and the background pipeline that flips th
 batch to 'processed' (or 'error') and uploads the results workbook.
 
 The route's background job runs the real pipeline, which imports the annotation
-and abundance processors (and ``ANNOTATION_COLUMNS``) from ``mf_engine``. We
-install fakes for those and override ``get_annotation_processor`` /
-``get_abundance_processor`` with fake processors, so no real engine is needed.
-The produced ``results.xlsx`` is read back with ``openpyxl`` (a real dependency).
+and abundance processors (and ``ANNOTATION_COLUMNS``) from ``mf_engine``. The
+shared ``fake_engine`` fixture (in ``conftest.py``) installs fakes for those (see
+:mod:`_fakes`), and the overrides below swap ``get_annotation_processor`` /
+``get_abundance_processor`` for fake processors, so no real engine is needed. The
+produced ``results.xlsx`` is read back with ``openpyxl`` (a real dependency).
 """
 
 from __future__ import annotations
 
 import io
-import sys
-import types
-from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -24,6 +22,14 @@ import pytest
 from fastapi.testclient import TestClient
 from openpyxl import load_workbook
 
+from _fakes import (
+    BoomAnnotationProcessor as _BoomProcessor,
+)
+from _fakes import (
+    FakeAbundanceProcessor,
+    FakeAnnotationProcessor,
+    seed_inputs,
+)
 from conftest import USER
 from mf_service import create_app
 from mf_service.api.v1.process import _content_type_for, _run_pipeline_then_finish
@@ -42,100 +48,7 @@ _XLSX_CONTENT_TYPE = (
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 )
 
-_ANNOTATION_COLUMNS = ("Feature ID", "compound")
-_ANNOTATIONS = [{"Feature ID": "1", "compound": "caffeine"}]
-_SAMPLE_TYPES = ["blank", "sample"]
-_ABUNDANCES = [{"Feature ID": "1", "blank": 0.0, "sample": 200.0}]
-
-
-class _FakeResult:
-    def __init__(self, annotations: list[dict[str, Any]]) -> None:
-        self.annotations = annotations
-
-
-class _FakeAnnotationInput:
-    def __init__(self, annotations: Any, feature_table: Any, library: Any) -> None:
-        self.annotations = annotations
-        self.feature_table = feature_table
-        self.library = library
-
-
-class _FakeAnnotationProcessor:
-    def process(self, annotation_input: _FakeAnnotationInput) -> _FakeResult:
-        return _FakeResult(_ANNOTATIONS)
-
-
-class _BoomProcessor:
-    """An annotation processor that fails, to drive the pipeline's error path."""
-
-    def process(self, annotation_input: _FakeAnnotationInput) -> _FakeResult:
-        raise RuntimeError("engine exploded")
-
-
-class _FakeAbundanceResult:
-    def __init__(
-        self, abundances: list[dict[str, Any]], sample_types: list[str]
-    ) -> None:
-        self.abundances = abundances
-        self.sample_types = sample_types
-
-
-class _FakeAbundanceInput:
-    def __init__(self, feature_table: Any, metadata: Any) -> None:
-        self.feature_table = feature_table
-        self.metadata = metadata
-
-
-class _FakeAbundanceProcessor:
-    def process(self, abundance_input: _FakeAbundanceInput) -> _FakeAbundanceResult:
-        return _FakeAbundanceResult(_ABUNDANCES, _SAMPLE_TYPES)
-
-
-@pytest.fixture
-def fake_engine_module() -> Iterator[None]:
-    """Install fake ``mf_engine.processors`` modules (for the pipeline's imports).
-
-    Mirrors the real engine's layout: ``ANNOTATION_COLUMNS`` on the
-    ``mf_engine.processors`` package, with the annotation pieces in the
-    ``annotation`` submodule and the abundance pieces in the ``abundance``
-    submodule.
-    """
-    annotation = types.ModuleType("mf_engine.processors.annotation")
-    annotation.AnnotationInput = _FakeAnnotationInput  # type: ignore[attr-defined]
-    annotation.AnnotationProcessor = (  # type: ignore[attr-defined]
-        _FakeAnnotationProcessor
-    )
-    abundance = types.ModuleType("mf_engine.processors.abundance")
-    abundance.AbundanceInput = _FakeAbundanceInput  # type: ignore[attr-defined]
-    abundance.AbundanceProcessor = (  # type: ignore[attr-defined]
-        _FakeAbundanceProcessor
-    )
-    names = (
-        "mf_engine",
-        "mf_engine.processors",
-        "mf_engine.processors.annotation",
-        "mf_engine.processors.abundance",
-    )
-    saved = {name: sys.modules.get(name) for name in names}
-    eng = sys.modules.get("mf_engine") or types.ModuleType("mf_engine")
-    procs = sys.modules.get("mf_engine.processors") or types.ModuleType(
-        "mf_engine.processors"
-    )
-    procs.ANNOTATION_COLUMNS = _ANNOTATION_COLUMNS  # type: ignore[attr-defined]
-    procs.annotation = annotation  # type: ignore[attr-defined]
-    procs.abundance = abundance  # type: ignore[attr-defined]
-    sys.modules["mf_engine"] = eng
-    sys.modules["mf_engine.processors"] = procs
-    sys.modules["mf_engine.processors.annotation"] = annotation
-    sys.modules["mf_engine.processors.abundance"] = abundance
-    try:
-        yield
-    finally:
-        for name, mod in saved.items():
-            if mod is None:
-                sys.modules.pop(name, None)
-            else:
-                sys.modules[name] = mod
+_seed_inputs = seed_inputs
 
 
 def _make_client(
@@ -149,18 +62,9 @@ def _make_client(
     app.dependency_overrides[get_batch_storage] = lambda: storage
     app.dependency_overrides[get_annotation_processor] = lambda: annotation_processor
     app.dependency_overrides[get_abundance_processor] = (
-        lambda: abundance_processor or _FakeAbundanceProcessor()
+        lambda: abundance_processor or FakeAbundanceProcessor()
     )
     return TestClient(app)
-
-
-def _seed_inputs(storage: InMemoryBatchStorage, batch_id: str) -> None:
-    storage.upload(batch_id, "mzmine_annotations.csv", b"feature_id\n1")
-    storage.upload(batch_id, "gnps_feature_table_reformated.csv", b"feature_id\n1")
-    storage.upload(batch_id, "gnps_merged_results.tsv", b"feature_id\n1")
-    storage.upload(
-        batch_id, "mzmine_metadata.csv", b"filename,ATTRIBUTE_Sample_Type\na,sample"
-    )
 
 
 def _run_job(
@@ -171,7 +75,7 @@ def _run_job(
 ) -> None:
     """Drive the background job directly with both processors."""
     _run_pipeline_then_finish(
-        repo, storage, annotation_processor, _FakeAbundanceProcessor(), batch_id
+        repo, storage, annotation_processor, FakeAbundanceProcessor(), batch_id
     )
 
 
@@ -207,12 +111,12 @@ def test_content_type_for_maps_extension(filename: str, expected: str) -> None:
 
 
 def test_process_explicit_id_returns_processing_then_processed(
-    fake_engine_module: None,
+    fake_engine: None,
 ) -> None:
     repo, storage = InMemoryBatchRepository(), InMemoryBatchStorage()
     batch = _created_batch(repo)
     _seed_inputs(storage, batch.id)
-    client = _make_client(repo, storage, _FakeAnnotationProcessor())
+    client = _make_client(repo, storage, FakeAnnotationProcessor())
 
     resp = client.post("/process", json={"batch_id": batch.id})
     assert resp.status_code == 200
@@ -228,13 +132,13 @@ def test_process_explicit_id_returns_processing_then_processed(
     assert output.content_type == _XLSX_CONTENT_TYPE
 
 
-def test_process_result_workbook_has_both_tabs(fake_engine_module: None) -> None:
+def test_process_result_workbook_has_both_tabs(fake_engine: None) -> None:
     # End to end: the stored results.xlsx carries the annotations and abundances
     # tabs produced by the two engine processors.
     repo, storage = InMemoryBatchRepository(), InMemoryBatchStorage()
     batch = _created_batch(repo)
     _seed_inputs(storage, batch.id)
-    client = _make_client(repo, storage, _FakeAnnotationProcessor())
+    client = _make_client(repo, storage, FakeAnnotationProcessor())
 
     client.post("/process", json={"batch_id": batch.id})
 
@@ -243,7 +147,7 @@ def test_process_result_workbook_has_both_tabs(fake_engine_module: None) -> None
     assert workbook.sheetnames == ["annotations", "abundances"]
 
 
-def test_process_no_body_picks_oldest_created(fake_engine_module: None) -> None:
+def test_process_no_body_picks_oldest_created(fake_engine: None) -> None:
     repo, storage = InMemoryBatchRepository(), InMemoryBatchStorage()
     base = datetime(2026, 1, 1, tzinfo=UTC)
     older = repo.create(Batch(user_id="u1", name="older", created=base))
@@ -253,7 +157,7 @@ def test_process_no_body_picks_oldest_created(fake_engine_module: None) -> None:
     repo.update_status(older.id, BatchStatus.CREATED)
     repo.update_status(newer.id, BatchStatus.CREATED)
     _seed_inputs(storage, older.id)
-    client = _make_client(repo, storage, _FakeAnnotationProcessor())
+    client = _make_client(repo, storage, FakeAnnotationProcessor())
 
     # No body at all → oldest created batch is selected.
     resp = client.post("/process")
@@ -261,46 +165,46 @@ def test_process_no_body_picks_oldest_created(fake_engine_module: None) -> None:
     assert resp.json()["id"] == older.id
 
 
-def test_process_empty_queue_is_404(fake_engine_module: None) -> None:
+def test_process_empty_queue_is_404(fake_engine: None) -> None:
     repo, storage = InMemoryBatchRepository(), InMemoryBatchStorage()
     repo.create(Batch(user_id="u1", name="creating"))  # not 'created'
-    client = _make_client(repo, storage, _FakeAnnotationProcessor())
+    client = _make_client(repo, storage, FakeAnnotationProcessor())
     assert client.post("/process").status_code == 404
 
 
-def test_process_missing_id_is_404(fake_engine_module: None) -> None:
+def test_process_missing_id_is_404(fake_engine: None) -> None:
     repo, storage = InMemoryBatchRepository(), InMemoryBatchStorage()
-    client = _make_client(repo, storage, _FakeAnnotationProcessor())
+    client = _make_client(repo, storage, FakeAnnotationProcessor())
     resp = client.post("/process", json={"batch_id": "nope"})
     assert resp.status_code == 404
 
 
-def test_process_non_created_status_is_409(fake_engine_module: None) -> None:
+def test_process_non_created_status_is_409(fake_engine: None) -> None:
     repo, storage = InMemoryBatchRepository(), InMemoryBatchStorage()
     creating = repo.create(Batch(user_id="u1", name="fresh"))
-    client = _make_client(repo, storage, _FakeAnnotationProcessor())
+    client = _make_client(repo, storage, FakeAnnotationProcessor())
     resp = client.post("/process", json={"batch_id": creating.id})
     assert resp.status_code == 409
 
 
-def test_process_already_processed_batch_is_409(fake_engine_module: None) -> None:
+def test_process_already_processed_batch_is_409(fake_engine: None) -> None:
     # The "can't re-run" case, asserted end to end: a batch already in a terminal
     # status (processed) is not 'created', so re-submitting it to /process is a
     # 409 rather than kicking off a second run.
     repo, storage = InMemoryBatchRepository(), InMemoryBatchStorage()
     batch = repo.create(Batch(user_id="u1", name="done"))
     repo.update_status(batch.id, BatchStatus.PROCESSED)
-    client = _make_client(repo, storage, _FakeAnnotationProcessor())
+    client = _make_client(repo, storage, FakeAnnotationProcessor())
     resp = client.post("/process", json={"batch_id": batch.id})
     assert resp.status_code == 409
 
 
-def test_process_is_not_user_scoped(fake_engine_module: None) -> None:
+def test_process_is_not_user_scoped(fake_engine: None) -> None:
     # No X-User-Id is sent, and the batch belongs to some other user.
     repo, storage = InMemoryBatchRepository(), InMemoryBatchStorage()
     batch = _created_batch(repo, user="someone-else")
     _seed_inputs(storage, batch.id)
-    client = _make_client(repo, storage, _FakeAnnotationProcessor())
+    client = _make_client(repo, storage, FakeAnnotationProcessor())
     resp = client.post("/process", json={"batch_id": batch.id})
     assert resp.status_code == 200
 
@@ -309,7 +213,7 @@ def test_process_is_not_user_scoped(fake_engine_module: None) -> None:
 
 
 def test_process_pipeline_error_sets_error_status_and_message(
-    fake_engine_module: None,
+    fake_engine: None,
 ) -> None:
     repo, storage = InMemoryBatchRepository(), InMemoryBatchStorage()
     batch = _created_batch(repo)
@@ -338,14 +242,14 @@ def test_process_pipeline_error_sets_error_status_and_message(
 
 
 def test_background_job_success_path_cleans_up_if_batch_gone(
-    fake_engine_module: None,
+    fake_engine: None,
 ) -> None:
     # Pipeline succeeds and uploads the output, but the batch was deleted
     # mid-run, so update_status(PROCESSED) raises BatchNotFoundError — swallowed,
     # and the now-orphaned output is dropped (covers the success-path cleanup).
     repo, storage = InMemoryBatchRepository(), InMemoryBatchStorage()
     _seed_inputs(storage, "ghost")  # inputs exist so the pipeline can run
-    _run_job(repo, storage, "ghost", _FakeAnnotationProcessor())
+    _run_job(repo, storage, "ghost", FakeAnnotationProcessor())
     # No batch record exists to mark, and the output it wrote has been cleaned up
     # so nothing is left orphaned under a batch that no longer exists.
     assert storage.files_for("ghost") == {}
@@ -435,7 +339,7 @@ def test_timeouts_needs_no_user_header(
 
 
 def test_background_job_failure_path_is_noop_if_batch_gone(
-    fake_engine_module: None,
+    fake_engine: None,
 ) -> None:
     # The task raises AND the batch is gone, so update_status(ERROR) also raises
     # BatchNotFoundError — swallowed (covers the failure-path inner except).

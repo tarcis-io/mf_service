@@ -2,8 +2,9 @@
 
 One document per batch, keyed by the batch UUID, in a single collection. The
 README's "Persistence" section covers the design (the uniqueness-race trade-off,
-the composite index); ``google-cloud-firestore`` is imported lazily so importing
-this module never requires the library.
+and the three composite indexes the queries here depend on);
+``google-cloud-firestore`` is imported lazily so importing this module never
+requires the library.
 """
 
 from __future__ import annotations

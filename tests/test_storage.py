@@ -84,6 +84,21 @@ def test_in_memory_list_files_empty_for_unknown_batch() -> None:
     assert InMemoryBatchStorage().list_files("nope") == []
 
 
+def test_in_memory_list_files_sorted_by_filename() -> None:
+    # The listing is ordered lexicographically by filename, independent of upload
+    # order — a stable, backend-independent guarantee clients can rely on, and the
+    # folder may hold files written by another service too.
+    store = InMemoryBatchStorage()
+    for name in ("c.csv", "a.csv", "b.csv", "results.xlsx"):
+        store.upload("b1", name, b"x")
+    assert [f.filename for f in store.list_files("b1")] == [
+        "a.csv",
+        "b.csv",
+        "c.csv",
+        "results.xlsx",
+    ]
+
+
 def test_in_memory_download_returns_bytes() -> None:
     store = InMemoryBatchStorage()
     store.upload("b1", "a.csv", b"hello")
@@ -273,6 +288,20 @@ def test_gcs_list_files_defaults_size_when_unknown(gcs: GCSBatchStorage) -> None
 
 def test_gcs_list_files_empty_for_unknown_batch(gcs: GCSBatchStorage) -> None:
     assert gcs.list_files("nope") == []
+
+
+def test_gcs_list_files_sorted_by_filename(gcs: GCSBatchStorage) -> None:
+    # Ordered lexicographically by filename. Upload out of order (the fake lists
+    # in insertion order) so the sort is proven to happen in GCSBatchStorage, not
+    # the fake client.
+    for name in ("c.csv", "a.csv", "b.csv", "results.xlsx"):
+        gcs.upload("b1", name, b"x")
+    assert [f.filename for f in gcs.list_files("b1")] == [
+        "a.csv",
+        "b.csv",
+        "c.csv",
+        "results.xlsx",
+    ]
 
 
 def test_gcs_download_returns_bytes(gcs: GCSBatchStorage) -> None:

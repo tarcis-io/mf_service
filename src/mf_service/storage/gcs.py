@@ -49,11 +49,13 @@ class GCSBatchStorage:
         # List the batch's folder and strip the prefix so callers see bare
         # filenames, not <batch id>/<filename>. Pass the Bucket object (as
         # delete_batch does) rather than the name, so list_blobs is called the
-        # same way in both places.
+        # same way in both places. Sort by filename for a stable order (GCS
+        # already lists lexicographically; sorting makes the guarantee explicit
+        # and backend-independent — see the BatchStorage.list_files contract).
         prefix = _batch_prefix(batch_id)
         bucket = self._client.bucket(self._bucket_name)
         blobs = self._client.list_blobs(bucket, prefix=prefix)
-        return [
+        files = [
             StoredFile(
                 filename=blob.name[len(prefix):],
                 size=blob.size or 0,
@@ -62,6 +64,7 @@ class GCSBatchStorage:
             )
             for blob in blobs
         ]
+        return sorted(files, key=lambda f: f.filename)
 
     def download(self, batch_id: str, filename: str) -> bytes:
         from google.cloud.exceptions import NotFound

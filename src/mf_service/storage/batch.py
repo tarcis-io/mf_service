@@ -55,6 +55,12 @@ class BatchStorage(Protocol):
 
         Each :class:`StoredFile` carries the bare filename. An empty list if the
         batch has no stored files (e.g. its upload has not finished or failed).
+
+        Ordered lexicographically by ``filename`` — a stable, backend-independent
+        order clients can rely on. The folder is just an object-store prefix, so
+        it may hold more than this batch's required files (another service can
+        write there too); a filename sort is deterministic however many files are
+        present and whoever wrote them, where arrival/insertion order is not.
         """
 
     def download(self, batch_id: str, filename: str) -> bytes:
@@ -102,7 +108,7 @@ class InMemoryBatchStorage:
 
     def list_files(self, batch_id: str) -> list[StoredFile]:
         with self._lock:
-            return [
+            files = [
                 StoredFile(
                     filename=filename,
                     size=len(data),
@@ -112,6 +118,9 @@ class InMemoryBatchStorage:
                 for (bid, filename), data in self._objects.items()
                 if bid == batch_id
             ]
+        # Sort by filename so both backends share one stable order (GCS lists
+        # lexicographically); see the BatchStorage.list_files contract.
+        return sorted(files, key=lambda f: f.filename)
 
     def download(self, batch_id: str, filename: str) -> bytes:
         with self._lock:
