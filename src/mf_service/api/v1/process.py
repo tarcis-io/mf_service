@@ -12,17 +12,18 @@ tabs) is uploaded to the batch's storage folder.
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Query, status
+from fastapi import APIRouter, BackgroundTasks, Query, status
 
-from mf_service.core.config import Settings, get_settings
 from mf_service.core.deps import (
     AbundanceProcessorDep,
     AnnotationProcessorDep,
     BatchRepositoryDep,
     BatchStorageDep,
+    SettingsDep,
 )
 from mf_service.core.jobs import finish_batch_job
 from mf_service.domain import BatchStatus
@@ -34,6 +35,8 @@ from mf_service.storage import BatchStorage
 if TYPE_CHECKING:  # type-checker only; no runtime engine import
     from mf_engine.processors.abundance import AbundanceProcessor
     from mf_engine.processors.annotation import AnnotationProcessor
+
+logger = logging.getLogger("mf_service.process")
 
 router = APIRouter(tags=["process"])
 
@@ -81,6 +84,7 @@ def _run_pipeline_then_finish(
     """
 
     def _process() -> None:
+        logger.info("batch %s: running processing pipeline", batch_id)
         outputs = run_pipeline(
             batch_id, storage, annotation_processor, abundance_processor
         )
@@ -162,7 +166,7 @@ def process_batch(
 )
 def timeout_stuck_batches(
     repo: BatchRepositoryDep,
-    settings: Annotated[Settings, Depends(get_settings)],
+    settings: SettingsDep,
     older_than_seconds: Annotated[
         int | None,
         Query(
@@ -198,4 +202,10 @@ def timeout_stuck_batches(
             f"Processing timed out: no status change in over {seconds} seconds."
         ),
     )
+    if timed_out:
+        logger.warning(
+            "timeout sweep: moved %d stuck batch(es) to error: %s",
+            len(timed_out),
+            ", ".join(b.id for b in timed_out),
+        )
     return [BatchResponse.from_domain(b) for b in timed_out]

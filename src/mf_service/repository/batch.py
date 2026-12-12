@@ -160,6 +160,22 @@ class InMemoryBatchRepository:
             for b in self._batches.values()
         )
 
+    def _require(self, batch_id: str, *, user_id: str | None = None) -> Batch:
+        """Return the live stored batch, or raise :class:`BatchNotFoundError`.
+
+        The load-and-authorize step shared by every id-addressed operation. A
+        missing id — or, when ``user_id`` is given, one owned by another user —
+        raises *not found* (never *forbidden*), so a user's batches stay invisible
+        to others. User-scoped methods pass ``user_id``; the server-side ones
+        (``update_status``, ``claim_for_processing``) omit it, looking the batch
+        up globally. Returns the **live** object (callers hold the lock and mutate
+        it in place, then snapshot); :meth:`get` snapshots what it returns.
+        """
+        batch = self._batches.get(batch_id)
+        if batch is None or (user_id is not None and batch.user_id != user_id):
+            raise BatchNotFoundError(batch_id)
+        return batch
+
     def create(self, batch: Batch) -> Batch:
         with self._lock:
             # No exclude_id: the batch is not in the store yet (unlike rename).
@@ -170,10 +186,7 @@ class InMemoryBatchRepository:
 
     def get(self, user_id: str, batch_id: str) -> Batch:
         with self._lock:
-            batch = self._batches.get(batch_id)
-            if batch is None or batch.user_id != user_id:
-                raise BatchNotFoundError(batch_id)
-            return self._snapshot(batch)
+            return self._snapshot(self._require(batch_id, user_id=user_id))
 
     def list_for_user(self, user_id: str) -> list[Batch]:
         with self._lock:
@@ -186,9 +199,7 @@ class InMemoryBatchRepository:
 
     def rename(self, user_id: str, batch_id: str, name: str) -> Batch:
         with self._lock:
-            batch = self._batches.get(batch_id)
-            if batch is None or batch.user_id != user_id:
-                raise BatchNotFoundError(batch_id)
+            batch = self._require(batch_id, user_id=user_id)
             if self._name_taken(user_id, name, exclude_id=batch_id):
                 raise DuplicateBatchNameError(name)
             batch.name = name
@@ -196,9 +207,7 @@ class InMemoryBatchRepository:
 
     def confirm_upload(self, user_id: str, batch_id: str) -> Batch:
         with self._lock:
-            batch = self._batches.get(batch_id)
-            if batch is None or batch.user_id != user_id:
-                raise BatchNotFoundError(batch_id)
+            batch = self._require(batch_id, user_id=user_id)
             if batch.status is not BatchStatus.CREATING:
                 raise BatchNotConfirmableError(batch_id)
             batch.set_status(BatchStatus.CREATED)
@@ -212,9 +221,8 @@ class InMemoryBatchRepository:
         error_message: str | None = None,
     ) -> Batch:
         with self._lock:
-            batch = self._batches.get(batch_id)
-            if batch is None:
-                raise BatchNotFoundError(batch_id)
+            # No user_id: update_status is server-side work, looked up by id.
+            batch = self._require(batch_id)
             # Delegate to the entity so the updated-stamp and error_message
             # coupling live only in the domain.
             batch.set_status(status, error_message=error_message)
@@ -222,9 +230,8 @@ class InMemoryBatchRepository:
 
     def claim_for_processing(self, batch_id: str) -> Batch:
         with self._lock:
-            batch = self._batches.get(batch_id)
-            if batch is None:
-                raise BatchNotFoundError(batch_id)
+            # No user_id: /process is global, so the batch is looked up by id.
+            batch = self._require(batch_id)
             if batch.status is not BatchStatus.CREATED:
                 raise BatchNotProcessableError(batch_id)
             batch.set_status(BatchStatus.PROCESSING)
@@ -258,7 +265,5 @@ class InMemoryBatchRepository:
 
     def delete(self, user_id: str, batch_id: str) -> None:
         with self._lock:
-            batch = self._batches.get(batch_id)
-            if batch is None or batch.user_id != user_id:
-                raise BatchNotFoundError(batch_id)
+            self._require(batch_id, user_id=user_id)
             del self._batches[batch_id]

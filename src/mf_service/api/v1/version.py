@@ -11,11 +11,9 @@ about which build is deployed.
 
 from __future__ import annotations
 
-from typing import Annotated
+from fastapi import APIRouter
 
-from fastapi import APIRouter, Depends
-
-from mf_service.core.config import Settings, get_settings
+from mf_service.core.deps import SettingsDep
 from mf_service.core.engine import engine_version
 from mf_service.schemas import VersionResponse
 
@@ -23,9 +21,7 @@ router = APIRouter(tags=["version"])
 
 
 @router.get("/version", response_model=VersionResponse, summary="Version info")
-def get_version(
-    settings: Annotated[Settings, Depends(get_settings)],
-) -> VersionResponse:
+def get_version(settings: SettingsDep) -> VersionResponse:
     """Report the service identity and the mf_engine version in use."""
     return VersionResponse(
         name=settings.name,

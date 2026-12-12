@@ -35,6 +35,12 @@ if TYPE_CHECKING:  # type-checker only; no runtime GCP / engine imports
     from mf_engine.processors.annotation import AnnotationProcessor
 
 
+# Settings are a process singleton (see core.config). This alias lets routes
+# write ``settings: SettingsDep`` and keeps the dependency wiring here in deps,
+# rather than each route repeating ``Annotated[Settings, Depends(get_settings)]``.
+SettingsDep = Annotated[Settings, Depends(get_settings)]
+
+
 def get_user_id(x_user_id: Annotated[str, Header()]) -> str:
     """Return the calling user's id (trimmed) from the ``X-User-Id`` header.
 
@@ -137,6 +143,7 @@ AbundanceProcessorDep = Annotated[
 
 
 __all__ = [
+    "SettingsDep",
     "get_user_id",
     "UserIdDep",
     "get_batch_repository",

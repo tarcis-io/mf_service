@@ -36,6 +36,15 @@ def _name_field() -> str:
 _STRICT_BODY = {"str_strip_whitespace": True, "extra": "forbid"}
 
 
+# Create and update happen to share one field with identical rules today, but are
+# kept as two classes on purpose: each is a distinct, separately-named schema in
+# the OpenAPI document (``BatchCreateRequest`` / ``BatchUpdateRequest``), which is
+# the contract clients generate code against. Collapsing them into one shared
+# model would rename both to a single schema and couple the two endpoints' bodies,
+# so a future field that applies to only one (say a create-only option) could no
+# longer be added without re-splitting them. The shared parts (the field and the
+# strict config) are already factored out above, so the remaining duplication is
+# just the class shell.
 class BatchCreateRequest(BaseModel):
     """Body of ``POST /batches``. The new batch's name (unique per user)."""
 

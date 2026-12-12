@@ -9,15 +9,25 @@ runs, so a ``DELETE`` can land in between; its delete removes the record (and th
 files that existed then) before the job's final status write, so that write would
 raise and any files the job writes afterwards would be left orphaned. The
 finaliser swallows the error and drops those files.
+
+The job runs after the response is sent, so there is no caller left to return an
+error to: every outcome (success, job failure, the batch being deleted mid-run, a
+backend write failing) is recorded through the module logger instead. The
+``POST /process/timeouts`` sweep is the backstop for a batch left wedged because a
+terminal-status write could not complete, so this finaliser never crashes the
+background task over one.
 """
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 
 from mf_service.domain import BatchStatus
 from mf_service.repository import BatchNotFoundError, BatchRepository
 from mf_service.storage import BatchStorage
+
+logger = logging.getLogger("mf_service.jobs")
 
 
 def finish_batch_job(
@@ -39,10 +49,16 @@ def finish_batch_job(
     try:
         work()
     except Exception as exc:  # noqa: BLE001 - any job failure → error state
+        logger.warning(
+            "batch %s: job failed, moving to error: %s", batch_id, exc
+        )
         _set_status_or_clean(
             repo, storage, batch_id, BatchStatus.ERROR, error_message=str(exc)
         )
     else:
+        logger.info(
+            "batch %s: job finished, moving to %s", batch_id, success_status.value
+        )
         _set_status_or_clean(repo, storage, batch_id, success_status)
 
 
@@ -58,14 +74,44 @@ def _set_status_or_clean(
 
     When the status write raises
     :class:`~mf_service.repository.BatchNotFoundError` the batch was deleted
-    while the job ran, so the files this job wrote are orphaned; drop them via
-    :meth:`~mf_service.storage.BatchStorage.delete_batch` (itself a no-op if none
-    were written).
+    while the job ran, so the files this job wrote are orphaned; drop them (see
+    :func:`_drop_orphaned_files`). Any *other* write failure (e.g. the backend is
+    transiently unavailable) leaves the batch in its pre-terminal status; that is
+    logged with context — so it reads as "write failed", distinct from a genuine
+    timeout — and left for the ``POST /process/timeouts`` sweep to resolve, rather
+    than crashing the background task.
     """
     try:
         repo.update_status(batch_id, status, error_message=error_message)
     except BatchNotFoundError:
+        logger.info(
+            "batch %s: deleted mid-job; dropping any orphaned files", batch_id
+        )
+        _drop_orphaned_files(storage, batch_id)
+    except Exception:  # noqa: BLE001 - backend write failed; sweep is the backstop
+        logger.exception(
+            "batch %s: could not write terminal status %s; leaving it for the "
+            "timeout sweep",
+            batch_id,
+            status.value,
+        )
+
+
+def _drop_orphaned_files(storage: BatchStorage, batch_id: str) -> None:
+    """Best-effort removal of files left under a batch that was deleted mid-job.
+
+    :meth:`~mf_service.storage.BatchStorage.delete_batch` is itself a no-op when
+    the job wrote nothing. A failure here (e.g. a transient object-store error)
+    must not propagate out of the background task — the worst case is a few
+    orphaned objects — so it is logged and swallowed.
+    """
+    try:
         storage.delete_batch(batch_id)
+    except Exception:  # noqa: BLE001 - cleanup is best-effort; never crash the job
+        logger.exception(
+            "batch %s: failed to drop orphaned files after mid-job delete",
+            batch_id,
+        )
 
 
 __all__ = ["finish_batch_job"]

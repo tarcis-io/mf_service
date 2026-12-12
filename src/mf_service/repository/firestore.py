@@ -26,6 +26,7 @@ if TYPE_CHECKING:  # type-checker only; no runtime Firestore import
     from google.cloud.firestore import (
         Client,
         CollectionReference,
+        DocumentSnapshot,
         Transaction,
     )
 
@@ -81,6 +82,27 @@ def _status_fields(batch: Batch) -> dict[str, Any]:
         "error_message": batch.error_message,
         "updated": batch.updated,
     }
+
+
+def _batch_from_snapshot(
+    snapshot: DocumentSnapshot, batch_id: str, *, user_id: str | None = None
+) -> Batch:
+    """Rebuild a batch from a document snapshot, or raise ``BatchNotFoundError``.
+
+    The single load-and-authorize step shared by the point read (:meth:`get`) and
+    every read-then-write mutator: a snapshot that does not exist is a missing
+    batch, and — when ``user_id`` is given — a batch owned by another user reads
+    as *not found* too (never *forbidden*), so one user's ids stay invisible to
+    another. The user-scoped operations pass ``user_id``; the server-side ones
+    (``update_status``, ``claim_for_processing``) omit it, as they look a batch up
+    globally by id.
+    """
+    if not snapshot.exists:
+        raise BatchNotFoundError(batch_id)
+    batch = _from_document(snapshot.to_dict())
+    if user_id is not None and batch.user_id != user_id:
+        raise BatchNotFoundError(batch_id)
+    return batch
 
 
 class FirestoreBatchRepository:
@@ -147,12 +169,7 @@ class FirestoreBatchRepository:
         # A single point-read needs no transaction (unlike the read-then-write
         # mutators below), so this reads the document directly.
         snapshot = self._batches.document(batch_id).get()
-        if not snapshot.exists:
-            raise BatchNotFoundError(batch_id)
-        batch = _from_document(snapshot.to_dict())
-        if batch.user_id != user_id:  # another user's id is not visible here
-            raise BatchNotFoundError(batch_id)
-        return batch
+        return _batch_from_snapshot(snapshot, batch_id, user_id=user_id)
 
     def list_for_user(self, user_id: str) -> list[Batch]:
         # Filter by owner and sort newest-first in Firestore. Needs a composite
@@ -169,12 +186,9 @@ class FirestoreBatchRepository:
 
         @self._transactional
         def _rename(txn: Transaction) -> Batch:
-            snapshot = batch_ref.get(transaction=txn)
-            if not snapshot.exists:
-                raise BatchNotFoundError(batch_id)
-            current = _from_document(snapshot.to_dict())
-            if current.user_id != user_id:
-                raise BatchNotFoundError(batch_id)
+            current = _batch_from_snapshot(
+                batch_ref.get(transaction=txn), batch_id, user_id=user_id
+            )
             if name == current.name:  # no-op rename
                 return current
             if self._name_is_taken(txn, user_id, name, exclude_id=batch_id):
@@ -190,12 +204,9 @@ class FirestoreBatchRepository:
 
         @self._transactional
         def _confirm(txn: Transaction) -> Batch:
-            snapshot = batch_ref.get(transaction=txn)
-            if not snapshot.exists:
-                raise BatchNotFoundError(batch_id)
-            current = _from_document(snapshot.to_dict())
-            if current.user_id != user_id:
-                raise BatchNotFoundError(batch_id)
+            current = _batch_from_snapshot(
+                batch_ref.get(transaction=txn), batch_id, user_id=user_id
+            )
             if current.status is not BatchStatus.CREATING:
                 raise BatchNotConfirmableError(batch_id)
             current.set_status(BatchStatus.CREATED)
@@ -215,10 +226,10 @@ class FirestoreBatchRepository:
 
         @self._transactional
         def _update(txn: Transaction) -> Batch:
-            snapshot = batch_ref.get(transaction=txn)
-            if not snapshot.exists:
-                raise BatchNotFoundError(batch_id)
-            current = _from_document(snapshot.to_dict())
+            # No user_id: update_status is server-side work, looked up by id.
+            current = _batch_from_snapshot(
+                batch_ref.get(transaction=txn), batch_id
+            )
             # set_status owns the updated-stamp + error_message coupling.
             current.set_status(status, error_message=error_message)
             txn.update(batch_ref, _status_fields(current))
@@ -231,10 +242,10 @@ class FirestoreBatchRepository:
 
         @self._transactional
         def _claim(txn: Transaction) -> Batch:
-            snapshot = batch_ref.get(transaction=txn)
-            if not snapshot.exists:
-                raise BatchNotFoundError(batch_id)
-            current = _from_document(snapshot.to_dict())
+            # No user_id: /process is global, so the batch is looked up by id.
+            current = _batch_from_snapshot(
+                batch_ref.get(transaction=txn), batch_id
+            )
             if current.status is not BatchStatus.CREATED:
                 raise BatchNotProcessableError(batch_id)
             current.set_status(BatchStatus.PROCESSING)
@@ -333,12 +344,9 @@ class FirestoreBatchRepository:
 
         @self._transactional
         def _delete(txn: Transaction) -> None:
-            snapshot = batch_ref.get(transaction=txn)
-            if not snapshot.exists:
-                raise BatchNotFoundError(batch_id)
-            current = _from_document(snapshot.to_dict())
-            if current.user_id != user_id:
-                raise BatchNotFoundError(batch_id)
+            _batch_from_snapshot(
+                batch_ref.get(transaction=txn), batch_id, user_id=user_id
+            )
             txn.delete(batch_ref)
 
         _delete(self._client.transaction())
