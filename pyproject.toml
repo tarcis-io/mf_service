@@ -1,0 +1,109 @@
+[build-system]
+requires = ["setuptools>=84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mf_service"
+version = "0.1.0"
+description = "MassFlow service: a FastAPI service exposing the MassFlow engine over HTTP."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Tarcisio Oliveira", email = "t@rcis.io" }]
+keywords = ["mzmine", "gnps", "metabolomics", "service"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Operating System :: OS Independent",
+    "Typing :: Typed",
+    "Intended Audience :: Science/Research",
+    "Framework :: FastAPI",
+]
+# Runtime dependencies. The service is a thin HTTP layer over mf_engine (the
+# core engine), served by FastAPI. mf_engine is pinned to a specific main
+# commit so builds stay reproducible; bump the pin to adopt a newer engine.
+# Only the dependencies the current surface needs are listed; data-store and
+# other libraries are added alongside the endpoints that introduce them.
+dependencies = [
+    "fastapi>=0.168.1",
+    "uvicorn[standard]>=0.57.0",
+    "pydantic>=2.14.4",
+    "pydantic-settings>=2.16.4",
+    "google-cloud-firestore>=2.34.3",
+    "google-cloud-storage>=3.18.1",
+    # The processing pipeline writes its results as an .xlsx workbook. mf_engine
+    # keeps openpyxl in an optional extra (it never writes files itself), so the
+    # service declares it directly as the one that does.
+    "openpyxl>=3.1.5",
+    "mf_engine @ git+https://github.com/tarcis-io/mf_engine.git@9b3f1021022b2903a057c84d5b0eb9786e9f047c",
+]
+
+[project.optional-dependencies]
+# Developer tooling (mirrors mf_engine's dev extra, plus an HTTP test client).
+dev = [
+    "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
+    "httpx>=0.29.0",
+    "ruff>=0.17.7",
+    "mypy>=2.4.1",
+]
+
+[project.scripts]
+# Console entry point: `mf-service` launches the ASGI app with uvicorn.
+mf-service = "mf_service.__main__:main"
+
+[project.urls]
+Homepage = "https://massflowai.com"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+# Ship the typing marker so downstream type checkers see the package as typed.
+mf_service = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Coverage runs by default; the 100% gate fails `pytest` on any untested line,
+# so `make check` (and any CI that runs it) rejects it. Lines that can't be
+# exercised in-process are marked `# pragma: no cover`.
+addopts = "--cov=mf_service --cov-report=term-missing --cov-fail-under=100"
+
+[tool.coverage.run]
+branch = true
+source = ["mf_service"]
+
+[tool.ruff]
+src = ["src", "tests"]
+line-length = 88
+target-version = "py312"
+
+[tool.ruff.lint]
+# pycodestyle (E), pyflakes (F), isort (I), pyupgrade (UP), bugbear (B),
+# blind-except (BLE), unused-noqa (RUF100). BLE forces the deliberate
+# `except Exception` in the background-job finaliser to be an explicit, reviewed
+# `# noqa`; RUF100 then fails the lint if any `# noqa` goes inert, so a
+# suppression can't silently stop doing anything.
+select = ["E", "F", "I", "UP", "B", "BLE", "RUF100"]
+
+[tool.mypy]
+python_version = "3.12"
+packages = ["mf_service"]
+mypy_path = "src"
+# Strong-but-pragmatic checks rather than full `strict`, matching mf_engine.
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+check_untyped_defs = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+warn_return_any = true
+no_implicit_optional = true
+
+# google-cloud-storage and openpyxl ship no type stubs or py.typed marker
+# (unlike google-cloud-firestore, which is typed), so mypy can't analyse them.
+# Ignore the missing import for just those modules rather than globally.
+[[tool.mypy.overrides]]
+module = ["google.cloud.storage", "openpyxl"]
+ignore_missing_imports = true
