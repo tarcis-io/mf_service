@@ -1,0 +1,137 @@
+[build-system]
+requires = ["setuptools>=84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mf_service"
+version = "0.1.0"
+description = "MassFlow AI Service: a FastAPI service exposing the MassFlow AI Engine over HTTP."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Tarcisio Oliveira", email = "t@rcis.io" }]
+keywords = ["mzmine", "gnps", "metabolomics", "service"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Operating System :: OS Independent",
+    "Typing :: Typed",
+    "Intended Audience :: Science/Research",
+    "Framework :: FastAPI",
+]
+# Runtime dependencies. The service is a thin FastAPI layer over mf_engine (the
+# core engine), pinned to a specific main commit for reproducible builds; bump the
+# pin to adopt a newer engine. Only the deps the current surface needs are listed.
+#
+# The pin must still expose the multi-field abundance surface the pipeline uses —
+# AbundanceProcessor.process_fields / candidate_fields / Measure (process_fields is
+# called and measures beyond "area" are read) — so only bump to a commit with them.
+dependencies = [
+    "fastapi>=0.168.4",
+    "uvicorn[standard]>=0.58.0",
+    "pydantic>=2.14.4",
+    "pydantic-settings>=2.16.4",
+    "google-cloud-firestore>=2.34.3",
+    "google-cloud-storage>=3.18.2",
+    # The processing pipeline writes its results as an .xlsx workbook. mf_engine
+    # keeps openpyxl in an optional extra (it never writes files itself), so the
+    # service declares it directly as the one that does.
+    "openpyxl>=3.1.5",
+    "mf_engine @ git+https://github.com/tarcis-io/mf_engine.git@3d5b3da4ea84d5b910459cae005d756d47fd9e2e",
+]
+
+[project.optional-dependencies]
+# Developer tooling (mirrors mf_engine's dev extra, plus an HTTP test client).
+dev = [
+    "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
+    "httpx>=0.29.0",
+    "ruff>=0.17.8",
+    "mypy>=2.5.0",
+]
+
+[project.scripts]
+# Console entry point: `mf-service` launches the ASGI app with uvicorn.
+mf-service = "mf_service.__main__:main"
+
+[project.urls]
+Homepage = "https://massflowai.com"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+# Ship the typing marker so downstream type checkers see the package as typed.
+mf_service = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Coverage runs by default; the 100% gate fails `pytest` on any untested line,
+# so `make check` (and any CI that runs it) rejects it. Lines that can't be
+# exercised in-process are marked `# pragma: no cover`.
+addopts = "--cov=mf_service --cov-report=term-missing --cov-fail-under=100"
+
+[tool.coverage.run]
+branch = true
+source = ["mf_service"]
+
+[tool.ruff]
+src = ["src", "tests"]
+line-length = 88
+target-version = "py312"
+
+[tool.ruff.lint]
+# BLE (blind-except) forces the finaliser's deliberate `except Exception` to be an
+# explicit `# noqa`; RUF100 then fails the lint if any `# noqa` ever goes inert.
+select = ["E", "F", "I", "UP", "B", "BLE", "RUF100"]
+
+[tool.mypy]
+python_version = "3.12"
+# Type-check source and tests. Tests live outside the package (no __init__.py —
+# imported as top-level modules), so they go on `files`/`mypy_path` as paths.
+files = ["src", "tests"]
+mypy_path = ["src", "tests"]
+# Strong-but-pragmatic checks rather than full `strict`, matching mf_engine.
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+check_untyped_defs = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+warn_return_any = true
+no_implicit_optional = true
+
+# google-cloud-storage and openpyxl ship no type information (unlike the typed
+# google-cloud-firestore), so ignore their missing imports — just those modules.
+[[tool.mypy.overrides]]
+module = ["google.cloud.storage", "openpyxl"]
+ignore_missing_imports = true
+
+# The tests' in-memory fakes stand in for concrete engine/GCP types, so `arg-type`
+# is disabled for test code (a fake passed to a typed parameter) and an unused
+# `# type: ignore` is tolerated (it varies by mypy version); the strict source
+# check still applies to mf_service itself. Listed by name because top-level test
+# modules can't be wildcarded.
+[[tool.mypy.overrides]]
+module = [
+    "conftest",
+    "_fakes",
+    "test_batches",
+    "test_config",
+    "test_deps",
+    "test_domain",
+    "test_engine",
+    "test_firestore_repository",
+    "test_health",
+    "test_jobs",
+    "test_main",
+    "test_package",
+    "test_process",
+    "test_processing",
+    "test_repository",
+    "test_storage",
+    "test_version",
+]
+warn_unused_ignores = false
+disable_error_code = ["arg-type"]
